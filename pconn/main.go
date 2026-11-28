@@ -32,6 +32,10 @@
 // it, undisturbed. Logs are written to a temporary file unless a log file is
 // configured, since anything else written to the terminal would corrupt the
 // session.
+//
+// The screen-sharing command opens macOS Screen Sharing (vnc://) over a
+// persistent SSH forward (direct or via proxy), picking a free local port
+// automatically unless one is configured.
 package main
 
 import (
@@ -64,6 +68,10 @@ commands:
     summary: attach to a tmux session over a connection, reconnecting and reattaching if it is lost
     args:
       - "<name> - name of the configured connection to attach over"
+  - name: screen-sharing
+    summary: open macOS Screen Sharing over a persistent SSH tunnel (direct or via proxy)
+    args:
+      - "<name> - name of the configured connection to share the screen of"
   {{range subcmdExtension "config"}}{{.}}
   {{end}}
 `
@@ -91,6 +99,10 @@ func createCLI() *subcmd.CommandSetYAML {
 	tmuxCmd := TmuxCommand{}
 	cmdSet.Set("tmux").MustRunner(tmuxCmd.Run, &TmuxFlags{})
 	cmdSet.Set("tmux").MustSetPreHooks(tmuxPrehook)
+
+	screenSharingCmd := ScreenSharingCommand{}
+	cmdSet.Set("screen-sharing").MustRunner(screenSharingCmd.Run, &ScreenSharingFlags{})
+	cmdSet.Set("screen-sharing").MustSetPreHooks(configPrehook)
 
 	// show needs the configuration, describe does not.
 	cmdSet.Set("config", "show").MustSetPreHooks(loadConfigPrehook)

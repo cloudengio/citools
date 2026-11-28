@@ -474,7 +474,10 @@ func (s *webServer) page() webPageData {
 type webForward struct {
 	Local  int
 	Target string
-	URL    string
+	// URL is linked to as is: ForwardConfig.Validate limits it to the schemes
+	// in browseSchemes, which html/template would otherwise replace with a
+	// placeholder whenever it is not http or https.
+	URL template.URL
 }
 
 // webConn is one connection as the page shows it.
@@ -586,7 +589,7 @@ func webConnFor(conn ConnectionConfig) webConn {
 	for _, f := range conn.SSH.PortForward.Forwards {
 		fwd := webForward{Local: f.LocalPort(), Target: f.RemoteAddr()}
 		if u, ok := f.BrowseURL(); ok {
-			fwd.URL = u
+			fwd.URL = template.URL(u) //nolint:gosec // Its scheme is checked by ForwardConfig.Validate.
 			c.URLs = append(c.URLs, u)
 		}
 		c.Forwards = append(c.Forwards, fwd)

@@ -37,7 +37,7 @@ type ForwardConfig struct {
 	//nolint:lll // Both of the forms the field takes have to be described here.
 	Forward string `yaml:"forward,omitempty" doc:"the forward, as <local>:<remote>, or <local>:<host>:<remote> for a port on a host that the remote host reaches rather than on the remote host itself; an IPv6 host is bracketed, eg. 1521:[2001:db8::1]:1521"`
 	//nolint:lll // Each of the forms the field takes has to be described here.
-	URL string `yaml:"url,omitempty" doc:"what 'pconn serve' opens in the browser for this forward, which defaults to http://127.0.0.1:<local>: a path to open that instead, eg. /jenkins, a complete URL to replace it, eg. https://127.0.0.1:8443/app, or none for a forward that is not a web service, eg. a database"`
+	URL string `yaml:"url,omitempty" doc:"what 'pconn serve' opens for this forward, which defaults to http://127.0.0.1:<local>: a path to open that instead, eg. /jenkins, a complete http, https or vnc URL to replace it, eg. https://127.0.0.1:8443/app, vnc to open vnc://127.0.0.1:<local> with macOS Screen Sharing, or none for a forward that is not a web service, eg. a database"`
 
 	// The fields of Forward, which parse reads from it.
 	localPort  int
@@ -59,18 +59,27 @@ func (f ForwardConfig) RemotePort() int { return f.remotePort }
 // nothing for a browser to open.
 const noBrowseURL = "none"
 
+// browseSchemes are the schemes that a forward's url may have, which are those
+// that the page served by 'pconn serve' can link to: html/template replaces
+// a link with any other scheme, so it would not work, and an arbitrary one
+// could run something other than a viewer.
+var browseSchemes = []string{"http", "https", "vnc"}
+
 // BrowseURL returns what a browser is pointed at for this forward, and whether
 // there is anything to point it at. The default is http://127.0.0.1:<local>,
 // since that is what a forwarded web service is reached by, and url overrides
 // it: a path keeps the default scheme and address, a complete URL replaces
-// them, supplying the local port where it names no port of its own, and none
-// says there is nothing to open.
+// them, supplying the local port where it names no port of its own, vnc is
+// vnc://127.0.0.1:<local>, for macOS Screen Sharing, and none says there is
+// nothing to open. Validate limits a complete URL to browseSchemes.
 func (f ForwardConfig) BrowseURL() (string, bool) {
 	spec := strings.TrimSpace(f.URL)
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(f.localPort))
 	switch {
 	case strings.EqualFold(spec, noBrowseURL):
 		return "", false
+	case strings.EqualFold(spec, "vnc"):
+		return "vnc://" + addr, true
 	case spec == "":
 		return "http://" + addr, true
 	case strings.HasPrefix(spec, "/"):
@@ -95,10 +104,23 @@ func (f ForwardConfig) BrowseURL() (string, bool) {
 // parse reads the fields of Forward: "<local>:<remote>", or
 // "<local>:<host>:<remote>" where the host may be a bracketed IPv6 address.
 func (f *ForwardConfig) parse() error {
-	s := strings.TrimSpace(f.Forward)
+	lp, host, rp, err := parseForwardSpec(f.Forward)
+	if err != nil {
+		return err
+	}
+	f.localPort = lp
+	f.remoteHost = host
+	f.remotePort = rp
+	return nil
+}
+
+// parseForwardSpec parses "<local>:<remote>" or "<local>:<host>:<remote>",
+// where host may be a bracketed IPv6 address.
+func parseForwardSpec(spec string) (localPort int, remoteHost string, remotePort int, err error) {
+	s := strings.TrimSpace(spec)
 	lpStr, rest, ok := strings.Cut(s, ":")
 	if !ok {
-		return fmt.Errorf("invalid forward %q: expected <local>:<remote> or <local>:<host>:<remote>", s)
+		return 0, "", 0, fmt.Errorf("invalid forward %q: expected <local>:<remote> or <local>:<host>:<remote>", s)
 	}
 	// The remote port is the last field, so whatever lies between the two
 	// ports is the host, colons of an IPv6 address included.
@@ -108,22 +130,19 @@ func (f *ForwardConfig) parse() error {
 	}
 	lp, err := strconv.Atoi(strings.TrimSpace(lpStr))
 	if err != nil {
-		return fmt.Errorf("invalid local port %q in forward %q: %w", lpStr, s, err)
+		return 0, "", 0, fmt.Errorf("invalid local port %q in forward %q: %w", lpStr, s, err)
 	}
 	rp, err := strconv.Atoi(strings.TrimSpace(rpStr))
 	if err != nil {
-		return fmt.Errorf("invalid remote port %q in forward %q: %w", rpStr, s, err)
+		return 0, "", 0, fmt.Errorf("invalid remote port %q in forward %q: %w", rpStr, s, err)
 	}
 	host = unbracket(strings.TrimSpace(host))
 	// A host of nothing but digits is neither a name nor an address, so it is
 	// a third port, which means the forward was mistyped.
 	if _, err := strconv.Atoi(host); err == nil {
-		return fmt.Errorf("invalid forward %q: %q is where the host goes, so a third port is not accepted: expected <local>:<remote> or <local>:<host>:<remote>", s, host)
+		return 0, "", 0, fmt.Errorf("invalid forward %q: %q is where the host goes, so a third port is not accepted: expected <local>:<remote> or <local>:<host>:<remote>", s, host)
 	}
-	f.localPort = lp
-	f.remoteHost = host
-	f.remotePort = rp
-	return nil
+	return lp, host, rp, nil
 }
 
 // unbracket removes the brackets from an IPv6 address written with them, which
@@ -221,8 +240,15 @@ func (f *ForwardConfig) Validate() error {
 		return fmt.Errorf("invalid remote port %d: must be between 1 and 65535", f.remotePort)
 	}
 	f.URL = strings.TrimSpace(f.URL)
-	if _, ok := f.BrowseURL(); !ok && !strings.EqualFold(f.URL, noBrowseURL) {
-		return fmt.Errorf("invalid url %q for forward %v: expected a path, eg. /app, a complete URL, eg. https://127.0.0.1:8443/app, or %v", f.URL, f, noBrowseURL)
+	u, ok := f.BrowseURL()
+	if !ok {
+		if strings.EqualFold(f.URL, noBrowseURL) {
+			return nil
+		}
+		return fmt.Errorf("invalid url %q for forward %v: expected a path, eg. /app, a complete URL, eg. https://127.0.0.1:8443/app, vnc, or %v", f.URL, f, noBrowseURL)
+	}
+	if scheme, _, _ := strings.Cut(u, "://"); !slices.Contains(browseSchemes, strings.ToLower(scheme)) {
+		return fmt.Errorf("invalid url %q for forward %v: its scheme must be one of %v", f.URL, f, strings.Join(browseSchemes, ", "))
 	}
 	return nil
 }
@@ -251,8 +277,62 @@ func (t *TmuxConfig) Validate() error {
 	return nil
 }
 
+// ScreenSharingPort is the default TCP port for macOS Screen Sharing (VNC).
+const ScreenSharingPort = 5900
+
+// parseScreenSharingSpec parses a compact screen sharing forward spec
+// ("<local>:<remote>" or "<local>:<host>:<remote>"), allowing local port 0
+// to mean an automatically chosen free port. An empty spec selects defaults
+// (0, "", ScreenSharingPort).
+func parseScreenSharingSpec(spec string) (localPort int, remoteHost string, remotePort int, err error) {
+	if strings.TrimSpace(spec) == "" {
+		return 0, "", ScreenSharingPort, nil
+	}
+	lp, host, rp, err := parseForwardSpec(spec)
+	if err != nil {
+		return 0, "", 0, err
+	}
+	if lp < 0 || lp > 65535 {
+		return 0, "", 0, fmt.Errorf("invalid local port %d: must be between 0 and 65535", lp)
+	}
+	if rp < 1 || rp > 65535 {
+		return 0, "", 0, fmt.Errorf("invalid remote port %d: must be between 1 and 65535", rp)
+	}
+	return lp, host, rp, nil
+}
+
+// screenSharing returns the connection's screen sharing forward target,
+// defaulting to (0, "", ScreenSharingPort) when screen_sharing is unset or empty.
+func (c *SSHConfig) screenSharing() (localPort int, remoteHost string, remotePort int) {
+	if c == nil || c.ScreenSharing == nil {
+		return 0, "", ScreenSharingPort
+	}
+	if c.screenSharingRemotePort == 0 && *c.ScreenSharing != "" {
+		if lp, rh, rp, err := parseScreenSharingSpec(*c.ScreenSharing); err == nil {
+			return lp, rh, rp
+		}
+	}
+	if c.screenSharingRemotePort == 0 {
+		return c.screenSharingLocalPort, c.screenSharingRemoteHost, ScreenSharingPort
+	}
+	return c.screenSharingLocalPort, c.screenSharingRemoteHost, c.screenSharingRemotePort
+}
+
+// localPorts returns every local port that the connection is configured to
+// bind: those of its forwards, and that of its screen sharing when one is set.
+func (c *SSHConfig) localPorts() []int {
+	ports := make([]int, 0, len(c.PortForward.Forwards)+1)
+	for _, f := range c.PortForward.Forwards {
+		ports = append(ports, f.LocalPort())
+	}
+	if p, _, _ := c.screenSharing(); p != 0 {
+		ports = append(ports, p)
+	}
+	return ports
+}
+
 // SSHConfig specifies an ssh connection to a host, and what is done over it:
-// maintain port forwards, and/or run tmux.
+// maintain port forwards, run tmux, or open macOS Screen Sharing.
 type SSHConfig struct {
 	Port              int               `yaml:"port,omitempty" doc:"remote port (alias for ssh_port)"`
 	SSHPort           int               `yaml:"ssh_port,omitempty" doc:"SSH port on the remote host; defaults to 22 if not in host"`
@@ -263,10 +343,14 @@ type SSHConfig struct {
 	Proxy             string            `yaml:"proxy,omitempty" doc:"reach this host through another one, as ssh's ProxyJump ('ssh -J') does, eg. for a host behind a bastion: either the name of another connection, which says how that host is reached, or host, user@host or user@host:port for one that has no connection of its own; a proxy host must itself be reachable directly"`
 	PortForward       PortForwardConfig `yaml:"port_forward,omitempty" doc:"port forwards maintained by 'pconn connect'"`
 	Tmux              TmuxConfig        `yaml:"tmux,omitempty" doc:"how 'pconn tmux <name>' runs tmux"`
+	ScreenSharing     *string           `yaml:"screen_sharing,omitempty" doc:"how 'pconn screen-sharing <name>' opens macOS Screen Sharing, as <local-port>:<remote-port> or <local-port>:<host>:<remote-port> (local-port 0 chooses a free port); an empty string uses the defaults (0:5900)"`
 
-	parsedHost string
-	parsedPort int
-	parsedUser string
+	parsedHost              string
+	parsedPort              int
+	parsedUser              string
+	screenSharingLocalPort  int
+	screenSharingRemoteHost string
+	screenSharingRemotePort int
 }
 
 // ConnectionConfig defines a persistent connection. The type of the connection
@@ -328,17 +412,19 @@ func (c *ConnectionConfig) connectionType() (string, error) {
 }
 
 // MaintainedByConnect reports whether 'pconn connect' maintains the connection,
-// which is so unless the connection only configures tmux, or exists only to be
-// proxyed through: a connection that has neither port forwards nor tmux of its
-// own but which another is reached through is maintained for as long as that
-// one is, and so is not a connection to select in its own right.
+// which is so unless the connection only configures tmux or screen sharing, or
+// exists only to be proxyed through: a connection that has none of these of
+// its own but which another is reached through is maintained for as long as
+// that one is, and so is not a connection to select in its own right.
 func (c *ConnectionConfig) MaintainedByConnect() bool {
 	if c.SSH == nil {
 		return !c.usedAsProxy
 	}
 	hasForward := !reflect.ValueOf(c.SSH.PortForward).IsZero()
-	noTmux := reflect.ValueOf(c.SSH.Tmux).IsZero()
-	return hasForward || (!c.usedAsProxy && noTmux)
+	// A screen_sharing block counts as present even when empty, since it is
+	// how a connection opts in to screen sharing with the defaults.
+	noOtherWork := reflect.ValueOf(c.SSH.Tmux).IsZero() && c.SSH.ScreenSharing == nil
+	return hasForward || (!c.usedAsProxy && noOtherWork)
 }
 
 // InGroup reports whether this connection belongs to the specified group.
@@ -423,6 +509,15 @@ func (c *SSHConfig) validate(name string) error {
 	if err := c.Tmux.Validate(); err != nil {
 		return err
 	}
+	if c.ScreenSharing != nil {
+		lp, rh, rp, err := parseScreenSharingSpec(*c.ScreenSharing)
+		if err != nil {
+			return fmt.Errorf("connection %q: invalid screen_sharing %q: %w", name, *c.ScreenSharing, err)
+		}
+		c.screenSharingLocalPort = lp
+		c.screenSharingRemoteHost = rh
+		c.screenSharingRemotePort = rp
+	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = pssh.DefaultDialTimeout
 	}
@@ -437,6 +532,11 @@ func (c *SSHConfig) validate(name string) error {
 			return fmt.Errorf("connection %q: duplicate local forward port %d", name, lp)
 		}
 		localPorts[lp] = true
+	}
+	// Screen sharing binds its port while the connection's forwards may be up
+	// too, so the two must not share one.
+	if p, _, _ := c.screenSharing(); p != 0 && localPorts[p] {
+		return fmt.Errorf("connection %q: screen_sharing local port %d is also one of its forwards", name, p)
 	}
 	return nil
 }
@@ -621,19 +721,35 @@ func (cfg *Config) ConnectionsWithoutGroup() []ConnectionConfig {
 	return result
 }
 
-// ForwardsLocalPort returns the name of a connection that forwards the local
-// port, and whether one does. It is what anything else that wants to bind a
-// local port has to ask first, since the two would otherwise bind the same
-// port and one of them would fail.
+// ForwardsLocalPort returns the name of a connection that is configured to
+// bind the local port, by a forward or for screen sharing, and whether one is.
+// It is what anything else that wants to bind a local port has to ask first,
+// since the two would otherwise bind the same port and one of them would fail.
 func (cfg *Config) ForwardsLocalPort(port int) (string, bool) {
 	for _, c := range cfg.Connections {
-		for _, f := range c.SSH.PortForward.Forwards {
-			if f.LocalPort() == port {
-				return c.Name, true
-			}
+		if slices.Contains(c.SSH.localPorts(), port) {
+			return c.Name, true
 		}
 	}
 	return "", false
+}
+
+// checkScreenSharingPorts reports a screen sharing port that another
+// connection also binds. Screen sharing is not confined to a group, as a
+// forward is, so its port is checked against every other connection's.
+func (cfg *Config) checkScreenSharingPorts() error {
+	for _, c := range cfg.Connections {
+		p, _, _ := c.SSH.screenSharing()
+		if p == 0 {
+			continue
+		}
+		for _, other := range cfg.Connections {
+			if other.Name != c.Name && slices.Contains(other.SSH.localPorts(), p) {
+				return fmt.Errorf("conflict on local port %d: the screen_sharing local port of connection %q is also bound by connection %q", p, c.Name, other.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // HasConflictingPorts reports whether any two connections in conns share a local port forward.
@@ -752,6 +868,9 @@ func (cfg *Config) Validate() error {
 	// resolved to a connection that has been validated and had its defaults
 	// set, and one given inline can inherit them.
 	if err := cfg.resolveProxyHosts(); err != nil {
+		return err
+	}
+	if err := cfg.checkScreenSharingPorts(); err != nil {
 		return err
 	}
 

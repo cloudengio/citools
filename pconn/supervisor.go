@@ -71,7 +71,7 @@ func (s *supervisor) resolve(target string) ([]ConnectionConfig, error) {
 		return nil, fmt.Errorf("%q is the proxy host of other connections and is started with them", target)
 	}
 	if !conn.MaintainedByConnect() {
-		return nil, fmt.Errorf("%q has no port forwards to maintain: it is for 'pconn tmux'", target)
+		return nil, fmt.Errorf("%q has no port forwards to maintain: it is for 'pconn tmux' or 'pconn screen-sharing'", target)
 	}
 	return []ConnectionConfig{conn}, nil
 }
