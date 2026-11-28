@@ -458,7 +458,7 @@ connections:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client, stop := runProxyHost(ctx, bastion, tf, silent); client != nil || stop() != nil {
+	if client, stop := runProxyHost(ctx, bastion, tf.KeepAlive, silent); client != nil || stop() != nil {
 		t.Errorf("got %v, want no proxy host for a connection that has none", client)
 	}
 
@@ -468,7 +468,7 @@ connections:
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxyClient, stopProxy := runProxyHost(ctx, conn, tf, silent)
+	proxyClient, stopProxy := runProxyHost(ctx, conn, tf.KeepAlive, silent)
 	if proxyClient == nil {
 		t.Fatal("build-box is reached through bastion, so it has a proxy host")
 	}

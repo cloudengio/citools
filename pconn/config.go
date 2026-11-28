@@ -71,6 +71,8 @@ func (f ForwardConfig) BrowseURL() (string, bool) {
 	switch {
 	case strings.EqualFold(spec, noBrowseURL):
 		return "", false
+	case strings.EqualFold(spec, "vnc"):
+		return "vnc://" + addr, true
 	case spec == "":
 		return "http://" + addr, true
 	case strings.HasPrefix(spec, "/"):
@@ -251,18 +253,44 @@ func (t *TmuxConfig) Validate() error {
 	return nil
 }
 
+// ScreenSharingPort is the default TCP port for macOS Screen Sharing (VNC).
+const ScreenSharingPort = 5900
+
+// ScreenSharingConfig specifies how 'pconn screen-sharing' connects to
+// macOS Screen Sharing over a connection.
+type ScreenSharingConfig struct {
+	LocalPort  int    `yaml:"local_port,omitempty" doc:"local port to bind on 127.0.0.1; defaults to an automatically chosen free port"`
+	RemoteHost string `yaml:"remote_host,omitempty" doc:"remote host to forward to from the SSH host; defaults to the SSH host itself"`
+	RemotePort int    `yaml:"remote_port,omitempty" doc:"remote VNC port; defaults to 5900"`
+}
+
+// Validate checks the screen sharing configuration.
+func (s *ScreenSharingConfig) Validate() error {
+	if s.LocalPort < 0 || s.LocalPort > 65535 {
+		return fmt.Errorf("invalid screen_sharing local_port %d: must be between 0 and 65535", s.LocalPort)
+	}
+	if s.RemotePort < 0 || s.RemotePort > 65535 {
+		return fmt.Errorf("invalid screen_sharing remote_port %d: must be between 0 and 65535", s.RemotePort)
+	}
+	if s.RemoteHost != "" && strings.TrimSpace(s.RemoteHost) == "" {
+		return fmt.Errorf("screen_sharing remote_host must not be blank")
+	}
+	return nil
+}
+
 // SSHConfig specifies an ssh connection to a host, and what is done over it:
-// maintain port forwards, and/or run tmux.
+// maintain port forwards, run tmux, or open macOS Screen Sharing.
 type SSHConfig struct {
-	Port              int               `yaml:"port,omitempty" doc:"remote port (alias for ssh_port)"`
-	SSHPort           int               `yaml:"ssh_port,omitempty" doc:"SSH port on the remote host; defaults to 22 if not in host"`
-	User              string            `yaml:"user,omitempty" doc:"username; defaults to the current user"`
-	DialTimeout       time.Duration     `yaml:"dial_timeout,omitempty" doc:"timeout for establishing a connection; defaults to 30s"`
-	AcceptNewHostKeys bool              `yaml:"accept_new_host_keys,omitempty" doc:"accept and record new SSH host keys"`
-	KnownHosts        []string          `yaml:"known_hosts,omitempty" doc:"custom known_hosts files for host verification"`
-	Proxy             string            `yaml:"proxy,omitempty" doc:"reach this host through another one, as ssh's ProxyJump ('ssh -J') does, eg. for a host behind a bastion: either the name of another connection, which says how that host is reached, or host, user@host or user@host:port for one that has no connection of its own; a proxy host must itself be reachable directly"`
-	PortForward       PortForwardConfig `yaml:"port_forward,omitempty" doc:"port forwards maintained by 'pconn connect'"`
-	Tmux              TmuxConfig        `yaml:"tmux,omitempty" doc:"how 'pconn tmux <name>' runs tmux"`
+	Port              int                 `yaml:"port,omitempty" doc:"remote port (alias for ssh_port)"`
+	SSHPort           int                 `yaml:"ssh_port,omitempty" doc:"SSH port on the remote host; defaults to 22 if not in host"`
+	User              string              `yaml:"user,omitempty" doc:"username; defaults to the current user"`
+	DialTimeout       time.Duration       `yaml:"dial_timeout,omitempty" doc:"timeout for establishing a connection; defaults to 30s"`
+	AcceptNewHostKeys bool                `yaml:"accept_new_host_keys,omitempty" doc:"accept and record new SSH host keys"`
+	KnownHosts        []string            `yaml:"known_hosts,omitempty" doc:"custom known_hosts files for host verification"`
+	Proxy             string              `yaml:"proxy,omitempty" doc:"reach this host through another one, as ssh's ProxyJump ('ssh -J') does, eg. for a host behind a bastion: either the name of another connection, which says how that host is reached, or host, user@host or user@host:port for one that has no connection of its own; a proxy host must itself be reachable directly"`
+	PortForward       PortForwardConfig   `yaml:"port_forward,omitempty" doc:"port forwards maintained by 'pconn connect'"`
+	Tmux              TmuxConfig          `yaml:"tmux,omitempty" doc:"how 'pconn tmux <name>' runs tmux"`
+	ScreenSharing     ScreenSharingConfig `yaml:"screen_sharing,omitempty" doc:"how 'pconn screen-sharing <name>' opens macOS Screen Sharing"`
 
 	parsedHost string
 	parsedPort int
@@ -337,8 +365,8 @@ func (c *ConnectionConfig) MaintainedByConnect() bool {
 		return !c.usedAsProxy
 	}
 	hasForward := !reflect.ValueOf(c.SSH.PortForward).IsZero()
-	noTmux := reflect.ValueOf(c.SSH.Tmux).IsZero()
-	return hasForward || (!c.usedAsProxy && noTmux)
+	noOtherWork := reflect.ValueOf(c.SSH.Tmux).IsZero() && reflect.ValueOf(c.SSH.ScreenSharing).IsZero()
+	return hasForward || (!c.usedAsProxy && noOtherWork)
 }
 
 // InGroup reports whether this connection belongs to the specified group.
@@ -421,6 +449,9 @@ func (c *SSHConfig) resolve(name string, hostField *string) error {
 // connection called name.
 func (c *SSHConfig) validate(name string) error {
 	if err := c.Tmux.Validate(); err != nil {
+		return err
+	}
+	if err := c.ScreenSharing.Validate(); err != nil {
 		return err
 	}
 	if c.DialTimeout <= 0 {

@@ -5,10 +5,11 @@ Usage of `pconn`
 
     manage persistent network connections
 
-    connect - maintain the connections that have port forwards, for one or more groups or for all of them
-      serve - open and serve a page listing the configured connections, which starts and stops them on demand
-       tmux - attach to a tmux session over a connection, reconnecting and reattaching if it is lost
-     config - show the configuration, and its documentation.
+           connect - maintain the connections that have port forwards, for one or more groups or for all of them
+             serve - open and serve a page listing the configured connections, which starts and stops them on demand
+              tmux - attach to a tmux session over a connection, reconnecting and reattaching if it is lost
+    screen-sharing - open macOS Screen Sharing over a persistent SSH tunnel (direct or via proxy)
+            config - show the configuration, and its documentation.
 
 global flags: [--config=config.yaml --log-file= --log-format=json
 --log-level=0 --log-source-code=false --log-tempfile= --verbose=false]
@@ -64,6 +65,10 @@ the session reattached, which leaves the session itself, and what is running
 in it, undisturbed. Logs are written to a temporary file unless a log file
 is configured, since anything else written to the terminal would corrupt the
 session.
+
+The screen-sharing command opens macOS Screen Sharing (vnc://) over a
+persistent SSH forward (direct or via proxy), picking a free local port
+automatically unless one is configured.
 
 
 ## External Markdown Files Included Here

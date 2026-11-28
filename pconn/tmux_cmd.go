@@ -84,12 +84,12 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 		return fmt.Errorf("tmux requires standard input to be a terminal")
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	var attached atomic.Bool
 	status := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "pconn: "+format+"\n", args...)
+	}
+	if hop, ok := conn.ProxyHost(); ok {
+		status("reaching %s through %s", conn.Name, hop.Name)
 	}
 	if logFilePath != "" {
 		status("logging to %s", logFilePath)
@@ -104,15 +104,46 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 			}
 		}
 	}
-	psshOpts := append(identityOptions(conn, conn.SSH.Tmux.ForwardAgent),
+	return runProxiedClient(ctx, conn, tf.KeepAlive, conn.SSH.Tmux.ForwardAgent, attemptFailed, nil,
+		func(runCtx context.Context, client *pssh.Client, _ <-chan struct{}) error {
+			a := &attachment{
+				client:     client,
+				name:       conn.Name,
+				cmd:        cmdLine,
+				status:     status,
+				attached:   &attached,
+				in:         os.Stdin,
+				out:        os.Stdout,
+				retryDelay: time.Second,
+			}
+			a.useLocalTerminal()
+			return a.run(runCtx)
+		},
+	)
+}
+
+// runProxiedClient establishes and maintains conn (and its proxy host when it
+// has one), invokes run once the client is initialized, and tears down both
+// connections on return while preserving connErr and proxyErr precedence.
+func runProxiedClient(
+	ctx context.Context,
+	conn ConnectionConfig,
+	keepAlive time.Duration,
+	forwardAgent bool,
+	attemptFailed func(name string) func(error, bool),
+	extraOpts []pssh.Option,
+	run func(runCtx context.Context, client *pssh.Client, connDone <-chan struct{}) error,
+) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	psshOpts := append(identityOptions(conn, forwardAgent),
 		pssh.WithDialTimeout(conn.SSH.DialTimeout),
-		pssh.WithKeepAlive(tf.KeepAlive),
+		pssh.WithKeepAlive(keepAlive),
 		pssh.WithOnAttemptFailed(attemptFailed(conn.Name)),
 	)
-	if hop, ok := conn.ProxyHost(); ok {
-		status("reaching %s through %s", conn.Name, hop.Name)
-	}
-	proxyClient, stopProxy := runProxyHost(runCtx, conn, tf, attemptFailed)
+	psshOpts = append(psshOpts, extraOpts...)
+	proxyClient, stopProxy := runProxyHost(runCtx, conn, keepAlive, attemptFailed)
 	if proxyClient != nil {
 		psshOpts = append(psshOpts, pssh.WithProxyHost(proxyClient))
 	}
@@ -120,8 +151,8 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 	controller := newBackoffController(true)
 	defer controller.Stop()
 
-	// The connection is maintained for as long as the attachment runs, and a
-	// failure to connect that retrying will not fix ends it.
+	// The connection is maintained for as long as run executes, and a failure
+	// to connect that retrying will not fix ends it.
 	var connErr error
 	connDone := make(chan struct{})
 	go func() {
@@ -133,18 +164,7 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 		}
 	}()
 
-	a := &attachment{
-		client:     client,
-		name:       conn.Name,
-		cmd:        cmdLine,
-		status:     status,
-		attached:   &attached,
-		in:         os.Stdin,
-		out:        os.Stdout,
-		retryDelay: time.Second,
-	}
-	a.useLocalTerminal()
-	err = a.run(runCtx)
+	err := run(runCtx, client, connDone)
 	cancel()
 	client.Close()
 	<-connDone
@@ -177,7 +197,7 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 func runProxyHost(
 	ctx context.Context,
 	conn ConnectionConfig,
-	tf *TmuxFlags,
+	keepAlive time.Duration,
 	attemptFailed func(name string) func(error, bool),
 ) (*pssh.Client, func() error) {
 	hop, ok := conn.ProxyHost()
@@ -186,7 +206,7 @@ func runProxyHost(
 	}
 	opts := append(identityOptions(hop, false),
 		pssh.WithDialTimeout(hop.SSH.DialTimeout),
-		pssh.WithKeepAlive(tf.KeepAlive),
+		pssh.WithKeepAlive(keepAlive),
 		pssh.WithOnAttemptFailed(attemptFailed("proxy host "+hop.Name)),
 	)
 	client := pssh.NewClient(ctx, "tcp", hop.HostPort(), opts...)

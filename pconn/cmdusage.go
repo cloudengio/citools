@@ -2,10 +2,11 @@
 //
 //	manage persistent network connections
 //
-//	connect - maintain the connections that have port forwards, for one or more groups or for all of them
-//	  serve - open and serve a page listing the configured connections, which starts and stops them on demand
-//	   tmux - attach to a tmux session over a connection, reconnecting and reattaching if it is lost
-//	 config - show the configuration, and its documentation.
+//	       connect - maintain the connections that have port forwards, for one or more groups or for all of them
+//	         serve - open and serve a page listing the configured connections, which starts and stops them on demand
+//	          tmux - attach to a tmux session over a connection, reconnecting and reattaching if it is lost
+//	screen-sharing - open macOS Screen Sharing over a persistent SSH tunnel (direct or via proxy)
+//	        config - show the configuration, and its documentation.
 //
 // global flags: [--config=config.yaml --log-file= --log-format=json --log-level=0 --log-source-code=false --log-tempfile= --verbose=false]
 //
