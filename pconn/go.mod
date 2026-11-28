@@ -8,7 +8,7 @@ require (
 	cloudeng.io/logging v0.0.0-20261128182720-0bd27e24c402
 	cloudeng.io/net v0.0.0-20261128182720-0bd27e24c402
 	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24
-	cloudeng.io/webapp v0.0.0-20261127224916-538dbb774268
+	cloudeng.io/webapp v0.0.0-20261128200346-0281e74c9c53
 	golang.org/x/crypto v0.59.0
 	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
