@@ -222,8 +222,9 @@ The `ssh` block says how to connect to the host, and what is done over it:
 - `proxy` *(optional)*: Another host to reach this one through, as ssh's `ProxyJump` (`ssh -J`) does, for example a host behind a bastion, see [Proxy Hosts](#proxy-hosts).
 - `port_forward` *(optional)*: The port forwards that `pconn connect` maintains, see [ssh port_forward Fields](#ssh-port_forward-fields).
 - `tmux` *(optional)*: How `pconn tmux` runs tmux, see [ssh tmux Fields](#ssh-tmux-fields).
+- `screen_sharing` *(optional)*: How `pconn screen-sharing` connects to macOS Screen Sharing, as `<local-port>:<remote-port>` or `<local-port>:<host>:<remote-port>`, see [ssh screen_sharing](#ssh-screen_sharing).
 
-`pconn connect` maintains every connection that has a `port_forward` block, and every connection that has neither block, except one that exists only to be proxyed through, see [Proxy Hosts](#proxy-hosts). A connection that only has a `tmux` block is left to `pconn tmux`. Each of the two commands makes its own connection, so the blocks of one connection do not share one.
+`pconn connect` maintains every connection that has a `port_forward` block, and every connection that has none of `port_forward`, `tmux`, or `screen_sharing`, except one that exists only to be proxyed through, see [Proxy Hosts](#proxy-hosts). Connections with only `tmux` or `screen_sharing` are left to `pconn tmux` and `pconn screen-sharing`. Each command makes its own connection, so the blocks of one connection do not share one.
 
 ##### ssh port_forward Fields
 
@@ -246,6 +247,18 @@ connections:
         forward_agent: true
         command: /opt/homebrew/bin/tmux -u -CC -L work new -A -s main
 ```
+
+##### ssh screen_sharing
+
+`pconn screen-sharing <name>` works for any connection, so `screen_sharing` is only needed to override the defaults (`0:5900`). Setting `screen_sharing: ""` (or `screen_sharing: 0:5900`) opts a connection in with the defaults and marks it as one for screen sharing rather than for `pconn connect` to maintain.
+
+The value uses the same compact `<local-port>:<remote-port>` or `<local-port>:<host>:<remote-port>` syntax as `port_forward` forwards (where `<host>` may be a bracketed IPv6 address), except `<local-port>` may be `0` to choose the first free port from 5901 upwards that no connection is configured to bind. Overridden by `--forward`.
+
+- `<local-port>`: Local port to bind on `127.0.0.1` for the VNC tunnel, or `0` to pick a free port automatically. Give a fixed port for a session that has to keep the same address. A configured non-zero port is one of the connection's local ports, so it must not be one that a forward, or another connection's screen sharing, binds.
+- `<host>` *(optional)*: Remote host to forward to from the SSH host; defaults to the SSH host itself (`127.0.0.1`).
+- `<remote-port>`: Remote VNC port (typically `5900` for macOS Screen Sharing).
+
+Once the tunnel is up, its `vnc://127.0.0.1:<port>` address is opened with the system's viewer, which on macOS is Screen Sharing; `--open=false` skips that. A viewer that cannot be opened, as on a system with nothing registered for `vnc://`, leaves the tunnel up and prints the address to open it by hand.
 
 ##### Proxy Hosts
 
@@ -284,10 +297,12 @@ That is all a forward needs, including for [`pconn serve`](#the-connection-list)
             url: https://              # https://127.0.0.1:8443
           - forward: 5432:5432
             url: none                  # nothing to open; the port is still listed
+          - forward: 15900:5900
+            url: vnc                   # vnc://127.0.0.1:15900 (macOS Screen Sharing)
 ```
 
 - `forward` *(required)*: The string above.
-- `url` *(optional)*: What `pconn serve` opens. A path keeps the scheme and address and replaces the path. A complete URL replaces all of it, taking the local port where it names no port of its own. `none` says there is nothing for a browser to open, as for a database port.
+- `url` *(optional)*: What `pconn serve` opens. A path keeps the scheme and address and replaces the path. A complete URL replaces all of it, taking the local port where it names no port of its own; its scheme must be `http`, `https` or `vnc`, which are the ones the page can link to. `vnc` on its own is shorthand for `vnc://127.0.0.1:<local>`, for macOS Screen Sharing. `none` says there is nothing for a browser to open, as for a database port.
 
 Naming a host in a forward reaches a service that only the remote host can reach and that has no ssh server of its own to connect to, such as a managed database endpoint. Where the host *does* have one, give it a connection of its own with a [proxy](#proxy-hosts) instead: the traffic is then encrypted the whole way rather than only as far as the remote host, and the host is verified by its own key.
 

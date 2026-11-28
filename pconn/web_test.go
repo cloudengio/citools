@@ -481,3 +481,53 @@ func TestWebLogTail(t *testing.T) {
 		t.Error("expected a missing log to be reported")
 	}
 }
+
+// TestWebVNCLink covers a forward whose url is vnc: html/template replaces a
+// link with any scheme but http, https and mailto, so the page has to say that
+// this one is safe, which it can because Validate limits the schemes.
+func TestWebVNCLink(t *testing.T) {
+	sup, _ := newTestSupervisor(t, `
+connections:
+  - name: mac
+    host: mac.example.com
+    ssh:
+      port_forward:
+        groups: [ci]
+        forwards:
+          - forward: 15900:5900
+            url: vnc
+`)
+	s := &webServer{src: sup, logger: slog.New(slog.DiscardHandler)}
+	_, body := get(t, s, "/")
+	if want := `<a href="vnc://127.0.0.1:15900"`; !strings.Contains(body, want) {
+		t.Errorf("the page does not contain %q", want)
+	}
+	if strings.Contains(body, "ZgotmplZ") {
+		t.Error("a link was replaced by html/template's placeholder")
+	}
+}
+
+// TestForwardURLSchemes covers the schemes that a forward's url may have,
+// which are only those that the page links to as they are.
+func TestForwardURLSchemes(t *testing.T) {
+	for _, tc := range []struct {
+		url string
+		ok  bool
+	}{
+		{"", true},
+		{"/app", true},
+		{"https://", true},
+		{"vnc", true},
+		{"VNC", true},
+		{"vnc://127.0.0.1:15900", true},
+		{"none", true},
+		{"javascript:alert(1)", false},
+		{"ftp://example.com/", false},
+		{"file:///etc/passwd", false},
+	} {
+		f := ForwardConfig{Forward: "15900:5900", URL: tc.url}
+		if err := f.Validate(); (err == nil) != tc.ok {
+			t.Errorf("url %q: got %v, want accepted %v", tc.url, err, tc.ok)
+		}
+	}
+}

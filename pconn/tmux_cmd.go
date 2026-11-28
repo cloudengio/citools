@@ -104,7 +104,12 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 			}
 		}
 	}
-	return runProxiedClient(ctx, conn, tf.KeepAlive, conn.SSH.Tmux.ForwardAgent, attemptFailed, nil,
+	opts := proxiedClientOptions{
+		keepAlive:     tf.KeepAlive,
+		forwardAgent:  conn.SSH.Tmux.ForwardAgent,
+		attemptFailed: attemptFailed,
+	}
+	return runProxiedClient(ctx, conn, opts,
 		func(runCtx context.Context, client *pssh.Client, _ <-chan struct{}) error {
 			a := &attachment{
 				client:     client,
@@ -120,68 +125,6 @@ func (c TmuxCommand) Run(ctx context.Context, flags any, args []string) error {
 			return a.run(runCtx)
 		},
 	)
-}
-
-// runProxiedClient establishes and maintains conn (and its proxy host when it
-// has one), invokes run once the client is initialized, and tears down both
-// connections on return while preserving connErr and proxyErr precedence.
-func runProxiedClient(
-	ctx context.Context,
-	conn ConnectionConfig,
-	keepAlive time.Duration,
-	forwardAgent bool,
-	attemptFailed func(name string) func(error, bool),
-	extraOpts []pssh.Option,
-	run func(runCtx context.Context, client *pssh.Client, connDone <-chan struct{}) error,
-) error {
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	psshOpts := append(identityOptions(conn, forwardAgent),
-		pssh.WithDialTimeout(conn.SSH.DialTimeout),
-		pssh.WithKeepAlive(keepAlive),
-		pssh.WithOnAttemptFailed(attemptFailed(conn.Name)),
-	)
-	psshOpts = append(psshOpts, extraOpts...)
-	proxyClient, stopProxy := runProxyHost(runCtx, conn, keepAlive, attemptFailed)
-	if proxyClient != nil {
-		psshOpts = append(psshOpts, pssh.WithProxyHost(proxyClient))
-	}
-	client := pssh.NewClient(runCtx, "tcp", conn.HostPort(), psshOpts...)
-	controller := newBackoffController(true)
-	defer controller.Stop()
-
-	// The connection is maintained for as long as run executes, and a failure
-	// to connect that retrying will not fix ends it.
-	var connErr error
-	connDone := make(chan struct{})
-	go func() {
-		defer close(connDone)
-		err := client.ConnectAndWait(runCtx, controller.Backoff)
-		if err != nil && !isCleanShutdown(err) && !errors.Is(err, pssh.ErrClientClosed) {
-			connErr = fmt.Errorf("connection %q (%s): %w", conn.Name, conn.HostPort(), err)
-			cancel()
-		}
-	}()
-
-	err := run(runCtx, client, connDone)
-	cancel()
-	client.Close()
-	<-connDone
-	proxyErr := stopProxy()
-	switch {
-	case connErr != nil:
-		return connErr
-	case proxyErr != nil:
-		// The connection is reached through the proxy host, so a proxy host that
-		// stopped is the reason this connection did, and the error it stopped
-		// with says more than the ErrClientClosed that ended this one.
-		return proxyErr
-	case ctx.Err() != nil:
-		// Shutting down because the caller asked is not a failure.
-		return nil
-	}
-	return err
 }
 
 // runProxyHost establishes and maintains the connection to the proxy host that
