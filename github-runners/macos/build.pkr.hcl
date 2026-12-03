@@ -114,6 +114,15 @@ build {
     script = "../scripts/cosign.sh"
   }
 
+  provisioner "file" {
+    source      = "../bio-regression/environment.yml"
+    destination = "/tmp/bio-regression-environment.yml"
+  }
+
+  provisioner "shell" {
+    script = "../scripts/bio-tools.sh"
+  }
+
   provisioner "shell" {
     script = "scripts/10-npm.sh"
   }

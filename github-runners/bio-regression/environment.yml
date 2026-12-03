@@ -1,0 +1,32 @@
+# The reference bioinformatics tools used by the regression tests of
+# cloudeng.io/bio (github.com/cloudengio/go.bio, regression/environment.yml).
+# scripts/bio-tools.sh installs them into the runner images at
+# /opt/bio-regression.
+#
+# This is a copy: the tests check each tool's version against go.bio's pins,
+# so when those change, copy go.bio's file here and rebuild the images;
+# until then go.bio's tests fail with a version mismatch on these runners.
+name: bio-regression
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  # FASTA: statistics, filtering, pattern location and ID indexing.
+  - seqkit=2.14.0
+  - samtools=1.25
+  # k-mer counting (canonical k-mers, used to check the kmer index mode).
+  - kmer-jellyfish=2.3.1
+  # PAF: minimap2 generates the alignments; paftools.js (shipped with
+  # minimap2, run by k8) summarizes them.
+  - minimap2=2.31
+  - k8=1.2
+  # MUMmer's delta-filter -q -r, the reference for the delta filter of
+  # formats/paf/ani with mummer scoring; nucmer generates its input.
+  - mummer4=4.0.1
+  # ANI: each tool's native output format is parsed by formats/ani.
+  - fastani=1.34
+  - skani=0.4.0
+  - mash=2.3
+  - sourmash=4.9.4
+  - python=3.12
