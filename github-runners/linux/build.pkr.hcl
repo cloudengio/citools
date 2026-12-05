@@ -110,6 +110,20 @@ build {
     script = "scripts/09-docker.sh"
   }
 
+  provisioner "file" {
+    source      = "../bio-regression/environment.yml"
+    destination = "/tmp/bio-regression-environment.yml"
+  }
+
+  provisioner "file" {
+    source      = "../bio-regression/fix-env.sh"
+    destination = "/tmp/bio-regression-fix-env.sh"
+  }
+
+  provisioner "shell" {
+    script = "../scripts/bio-tools.sh"
+  }
+
   provisioner "shell" {
     script = "scripts/10-npm.sh"
   }
