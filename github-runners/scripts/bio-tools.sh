@@ -6,7 +6,9 @@ set -euo pipefail
 # cloudeng.io/bio compare against. They are installed as a conda environment,
 # created by micromamba, at ${PREFIX}; the packer template uploads the
 # environment file (github-runners/bio-regression/environment.yml) to
-# ${ENV_FILE} before this script runs.
+# ${ENV_FILE}, and the script that repairs the environment
+# (github-runners/bio-regression/fix-env.sh, which makes mummer4's promer
+# usable) to ${FIX_FILE}, before this script runs.
 #
 # The environment is not activated or added to PATH. Instead
 # BIO_REGRESSION_PREFIX is set in the runner's .env so that the tests, and
@@ -19,6 +21,7 @@ set -euo pipefail
 MICROMAMBA_VERSION="2.3.3-0"
 PREFIX="${BIO_TOOLS_PREFIX:-/opt/bio-regression}"
 ENV_FILE="${BIO_TOOLS_ENV_FILE:-/tmp/bio-regression-environment.yml}"
+FIX_FILE="${BIO_TOOLS_FIX_FILE:-/tmp/bio-regression-fix-env.sh}"
 RUNNER_HOME="${HOME}/actions-runner"
 
 case "$(uname -s)-$(uname -m)" in
@@ -36,6 +39,10 @@ esac
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "ERROR: environment file ${ENV_FILE} not found" >&2
+  exit 1
+fi
+if [[ ! -f "$FIX_FILE" ]]; then
+  echo "ERROR: environment repair script ${FIX_FILE} not found" >&2
   exit 1
 fi
 
@@ -64,6 +71,10 @@ sudo install -d -o "$(id -un)" -g "$(id -gn)" "$PREFIX"
 MAMBA_ROOT_PREFIX="${WORK}/root" "${WORK}/micromamba" create --yes \
   --prefix "$PREFIX" --file "$ENV_FILE" --channel-priority strict
 rm -f "$ENV_FILE"
+
+echo "==> Repairing ${PREFIX}"
+bash "$FIX_FILE" "$PREFIX"
+rm -f "$FIX_FILE"
 
 echo "==> Installed tools:"
 "${PREFIX}/bin/seqkit" version

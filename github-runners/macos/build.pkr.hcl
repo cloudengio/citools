@@ -119,6 +119,11 @@ build {
     destination = "/tmp/bio-regression-environment.yml"
   }
 
+  provisioner "file" {
+    source      = "../bio-regression/fix-env.sh"
+    destination = "/tmp/bio-regression-fix-env.sh"
+  }
+
   provisioner "shell" {
     script = "../scripts/bio-tools.sh"
   }
