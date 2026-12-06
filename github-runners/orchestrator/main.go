@@ -105,7 +105,7 @@ commands:
     commands:
       - name: create
         summary: |
-          create a new Ed25519 JWT signing key pair, if a <filename>
+          create a new JWT signing key pair, if a <filename>
           is specified the private key is written to <filename> in json format
           and the public key to <filename>.pub.json. If filename is - for stdout
           then the public key is written to <keyuser>-<keyid>.pub.json:

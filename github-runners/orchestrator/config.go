@@ -19,12 +19,13 @@ import (
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/file/crawl/crawlcmd"
 	"cloudeng.io/webapi/operations"
+	"cloudeng.io/webapp"
 	"cloudeng.io/webapp/webassets"
 	"cloudeng.io/webapp/webauth/jwtutil"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/githubclient"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/internal"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/vmsclient"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -128,23 +129,76 @@ func (lc LaunchAgentConfig) RunArgsOrDefault() []string {
 	return []string{"run", "--delete-orphaned-vms"}
 }
 
+// ValidateSigningAlgorithm returns an error if algorithm is not empty or one
+// of the supported JWT signing algorithms (ed25519, mldsa44).
+func ValidateSigningAlgorithm(algorithm string) error {
+	switch strings.ToLower(strings.TrimSpace(algorithm)) {
+	case "", "mldsa44", "ml-dsa-44", "ed25519", "eddsa":
+		return nil
+	default:
+		return fmt.Errorf("unsupported signing algorithm %q: must be one of ed25519 or mldsa44", algorithm)
+	}
+}
+
+// TLSCertConfig configures TLS certificates and policy for an HTTP server.
+// When TLS is enabled and tls_policy is omitted, the orchestrator defaults
+// tls_policy to strict.
+type TLSCertConfig struct {
+	webapp.TLSCertConfig   `yaml:",inline"`
+	SelfSigned             bool                          `yaml:"self_signed,omitempty" doc:"generate a self-signed certificate in memory on each run (or cache it in self_signed_cache or self_signed_keychain_item if set)"`
+	SelfSignedCache        string                        `yaml:"self_signed_cache,omitempty" doc:"file path to cache the self-signed certificate and private key PEM across runs"`
+	SelfSignedKeychainItem string                        `yaml:"self_signed_keychain_item,omitempty" doc:"macOS keychain item name to cache the self-signed certificate and private key PEM across runs (uses icloud_keychain settings)"`
+	SelfSignedAlgorithm    webapp.SelfSignedKeyAlgorithm `yaml:"self_signed_algorithm,omitempty" doc:"key algorithm for self-signed TLS certificates (ecdsa-p256, ecdsa-p384, ed25519, rsa-2048, rsa-4096, mldsa44, mldsa65 (default), mldsa87); independent of tls_policy"`
+}
+
+// Enabled reports whether TLS is configured via cert_file/key_file,
+// self_signed, self_signed_cache, or self_signed_keychain_item.
+func (c TLSCertConfig) Enabled() bool {
+	return c.SelfSigned || c.SelfSignedCache != "" || c.SelfSignedKeychainItem != "" || (c.CertFile != "" && c.KeyFile != "")
+}
+
+func validateTLSCerts(prefix string, tc TLSCertConfig) error {
+	if err := tc.TLSPolicy.Validate(); err != nil {
+		return fmt.Errorf("%stls_policy: %w", prefix, err)
+	}
+	if err := tc.SelfSignedAlgorithm.Validate(); err != nil {
+		return fmt.Errorf("%sself_signed_algorithm: %w", prefix, err)
+	}
+	if (tc.CertFile == "") != (tc.KeyFile == "") {
+		return fmt.Errorf("%scert_file and key_file must both be specified", prefix)
+	}
+	hasSelfSigned := tc.SelfSigned || tc.SelfSignedCache != "" || tc.SelfSignedKeychainItem != ""
+	if hasSelfSigned && (tc.CertFile != "" || tc.KeyFile != "") {
+		return fmt.Errorf("%sself_signed cannot be combined with cert_file or key_file", prefix)
+	}
+	if tc.SelfSignedCache != "" && tc.SelfSignedKeychainItem != "" {
+		return fmt.Errorf("%sself_signed_cache and self_signed_keychain_item cannot both be specified", prefix)
+	}
+	return nil
+}
+
 type JWTIssuerConfig struct {
 	jwtutil.JWTCookieSignerConfig `yaml:",inline"`
 	// SigningKey names the key used to sign issued JWTs. jwtutil's own
 	// signer configs carry no key material, so the spec naming the key to
 	// load from the key store in context lives here instead.
-	SigningKey keys.KeySpec `yaml:"jwt_signing_key" doc:"jwt signing key spec"`
-	Redirect   string       `yaml:"redirect" doc:"redirect,,URL to redirect to after setting the cookie"`
+	SigningKey keys.KeySpec  `yaml:"jwt_signing_key" doc:"jwt signing key spec"`
+	Algorithm  string        `yaml:"jwt_algorithm,omitempty" doc:"signing algorithm for jwt create: ed25519 (default) or mldsa44"`
+	Redirect   string        `yaml:"redirect" doc:"redirect,,URL to redirect to after setting the cookie"`
+	TLSCerts   TLSCertConfig `yaml:"tls_certs,omitempty" doc:"TLS certificate and policy configuration for serving HTTPS"`
 }
 
 func (jc *JWTIssuerConfig) Validate() error {
+	if err := ValidateSigningAlgorithm(jc.Algorithm); err != nil {
+		return fmt.Errorf("jwt_issuer.jwt_algorithm: %w", err)
+	}
 	if err := jc.JWTCookieSignerConfig.Validate(); err != nil {
 		return err
 	}
 	if err := jc.JWTCookieConfig.Validate(); err != nil {
 		return err
 	}
-	return nil
+	return validateTLSCerts("jwt_issuer.tls_certs.", jc.TLSCerts)
 }
 
 // IssuerOptions returns the jwtutil.JWTIssuerOptions implied by every field on
@@ -228,6 +282,7 @@ type WebUIConfig struct {
 	// against the context's key store; jwtutil's own validator config
 	// carries neither.
 	JWTVerification *JWTValidatorConfig `yaml:"jwt_verifier" doc:"configuration for JWT verification"`
+	TLSCerts        TLSCertConfig       `yaml:"tls_certs,omitempty" doc:"TLS certificate and policy configuration for serving HTTPS"`
 }
 
 type GlobalConfig struct {
@@ -241,6 +296,14 @@ type GlobalConfig struct {
 func (cfg Config) Validate() error {
 	if cfg.WebUI.Enabled && cfg.WebUI.ListenAddress != "" {
 		if err := validateListenAddress(cfg.WebUI.ListenAddress); err != nil {
+			return err
+		}
+	}
+	if err := validateTLSCerts("web_ui.tls_certs.", cfg.WebUI.TLSCerts); err != nil {
+		return err
+	}
+	if cfg.JWTIssuer != nil {
+		if err := cfg.JWTIssuer.Validate(); err != nil {
 			return err
 		}
 	}

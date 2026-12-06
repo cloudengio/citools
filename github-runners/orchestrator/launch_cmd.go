@@ -35,7 +35,7 @@ func (LaunchCommand) Run(ctx context.Context, _ any, _ []string) error {
 		err := cmdyaml.ParseConfigFilesStrict(ctx, &cfg, cfgPath)
 		webURL := ""
 		if err == nil && cfg.WebUI.Enabled && cfg.WebUI.ListenAddress != "" {
-			webURL = formatWebURL(cfg.WebUI.ListenAddress)
+			webURL = formatWebURL(cfg.WebUI.ListenAddress, cfg.WebUI.TLSCerts.Enabled())
 		}
 		if webURL != "" {
 			_ = exec.Command("open", webURL).Start()

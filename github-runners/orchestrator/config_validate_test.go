@@ -122,6 +122,19 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
+func TestValidateSigningAlgorithm(t *testing.T) {
+	for _, alg := range []string{"", "ed25519", "Ed25519", "eddsa", "mldsa44", "ML-DSA-44"} {
+		if err := ValidateSigningAlgorithm(alg); err != nil {
+			t.Errorf("ValidateSigningAlgorithm(%q) unexpected error: %v", alg, err)
+		}
+	}
+	for _, alg := range []string{"mldsa65", "ml-dsa-65", "mldsa87", "ml-dsa-87", "rsa", "rs256", "es256"} {
+		if err := ValidateSigningAlgorithm(alg); err == nil {
+			t.Errorf("ValidateSigningAlgorithm(%q) expected error, got nil", alg)
+		}
+	}
+}
+
 // TestConfigContext covers the round trip the subcommands rely on to reach the
 // configuration parsed by main.
 func TestConfigContext(t *testing.T) {
