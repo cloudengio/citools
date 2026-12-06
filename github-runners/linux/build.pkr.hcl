@@ -125,6 +125,10 @@ build {
   }
 
   provisioner "shell" {
+    script = "../scripts/webproxy-tools.sh"
+  }
+
+  provisioner "shell" {
     script = "scripts/10-npm.sh"
   }
 }
