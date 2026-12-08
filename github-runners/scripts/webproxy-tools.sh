@@ -44,19 +44,23 @@ case "$(uname -s)" in
     CURL_PREFIX="$(brew --prefix curl)"
     OPENSSL_PREFIX="$(brew --prefix openssl@3)"
 
+    PY_SYS="$(brew --prefix python@3)/bin/python3"
+    if [[ ! -x "${PY_SYS}" ]]; then
+      PY_SYS="$(brew --prefix python@3)/libexec/bin/python3"
+    fi
+    if [[ ! -x "${PY_SYS}" ]]; then
+      PY_SYS="${BREW_PREFIX}/bin/python3"
+    fi
+    echo "==> Creating Python virtualenv at ${PREFIX} with requests and PySocks"
+    # Create the venv directly at ${PREFIX} so ${BIN_DIR}/python3 finds
+    # ${PREFIX}/pyvenv.cfg via argv[0] rather than symlinking into a nested venv.
+    "${PY_SYS}" -m venv "${PREFIX}"
+    "${BIN_DIR}/pip" install --quiet --no-cache-dir requests pysocks
+
     ln -sf "${CURL_PREFIX}/bin/curl" "${BIN_DIR}/curl"
     ln -sf "${BREW_PREFIX}/bin/wget" "${BIN_DIR}/wget"
     ln -sf "${OPENSSL_PREFIX}/bin/openssl" "${BIN_DIR}/openssl"
     ln -sf "${BREW_PREFIX}/bin/proxychains4" "${BIN_DIR}/proxychains4"
-
-    PY_SYS="$(brew --prefix python@3)/libexec/bin/python3"
-    if [[ ! -x "${PY_SYS}" ]]; then
-      PY_SYS="${BREW_PREFIX}/bin/python3"
-    fi
-    echo "==> Creating Python virtualenv at ${PREFIX}/python with requests and PySocks"
-    "${PY_SYS}" -m venv "${PREFIX}/python"
-    "${PREFIX}/python/bin/pip" install --quiet --no-cache-dir requests pysocks
-    ln -sf "${PREFIX}/python/bin/python3" "${BIN_DIR}/python3"
     ;;
   *)
     echo "ERROR: unsupported OS $(uname -s)" >&2
