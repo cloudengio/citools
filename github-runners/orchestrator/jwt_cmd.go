@@ -6,20 +6,24 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"cloudeng.io/cmdutil"
+	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/file/localfs"
 	"cloudeng.io/webapp"
@@ -29,14 +33,15 @@ import (
 type JWTCommand struct{}
 
 type JWTCreateFlags struct {
-	KeyID   string `subcmd:"key-id,github-orchestrator-jwt-key,key ID for the signing key pair"`
-	KeyUser string `subcmd:"key-user,,user associated with the key pair"`
-	Update  bool   `subcmd:"update,false,overwrite the destination file if it already exists"`
+	KeyID     string `subcmd:"key-id,github-orchestrator-jwt-key,key ID for the signing key pair"`
+	KeyUser   string `subcmd:"key-user,,user associated with the key pair"`
+	Algorithm string `subcmd:"algorithm,ed25519,'signing algorithm for the key pair: ed25519 or mldsa44'"`
+	Update    bool   `subcmd:"update,false,overwrite the destination file if it already exists"`
 }
 
-// Create generates a new Ed25519 JWT signing key pair, if a filename
-// is specified the private key is written to <filename> in json format
-// and the public key to <filename>.pub.json. If filename is - for stdout
+// Create generates a new JWT signing key pair (Ed25519 by default, or ML-DSA),
+// if a filename is specified the private key is written to <filename> in json
+// format and the public key to <filename>.pub.json. If filename is - for stdout
 // then the public key is written to keyuser-keyid.pub.json.
 func (c JWTCommand) Create(ctx context.Context, flags any, args []string) error {
 	fv := flags.(*JWTCreateFlags)
@@ -67,7 +72,7 @@ func (c JWTCommand) Create(ctx context.Context, flags any, args []string) error 
 		}
 	}
 
-	info, err := jwtutil.NewED25519KeyInfo(fv.KeyUser, fv.KeyID)
+	info, algName, err := newSigningKeyInfo(fv.KeyUser, fv.KeyID, fv.Algorithm)
 	if err != nil {
 		return err
 	}
@@ -98,8 +103,8 @@ func (c JWTCommand) Create(ctx context.Context, flags any, args []string) error 
 		o = os.Stderr
 	}
 
-	fmt.Fprintf(o, "Created Ed25519 JWT signing key pair:\n") //nolint:errcheck
-	fmt.Fprintf(o, "             file: %s\n", filename)       //nolint:errcheck
+	fmt.Fprintf(o, "Created %s JWT signing key pair:\n", algName) //nolint:errcheck
+	fmt.Fprintf(o, "             file: %s\n", filename)            //nolint:errcheck
 	fmt.Fprintf(o, "  public key file: %s\n", pkFilename)     //nolint:errcheck
 	fmt.Fprintf(o, "           key ID: %s\n", fv.KeyID)       //nolint:errcheck
 	fmt.Fprintf(o, "             user: %s\n", fv.KeyUser)     //nolint:errcheck
@@ -107,12 +112,26 @@ func (c JWTCommand) Create(ctx context.Context, flags any, args []string) error 
 	return nil
 }
 
+func newSigningKeyInfo(user, id, algorithm string) (keys.Info, string, error) {
+	switch strings.ToLower(strings.TrimSpace(algorithm)) {
+	case "", "ed25519", "eddsa":
+		info, err := jwtutil.NewED25519KeyInfo(user, id)
+		return info, "Ed25519", err
+	case "mldsa44", "ml-dsa-44":
+		info, err := jwtutil.NewMLDSAKeyInfo(user, id, mldsa.MLDSA44())
+		return info, "ML-DSA-44", err
+	default:
+		return keys.Info{}, "", fmt.Errorf("unsupported signing algorithm %q: must be one of ed25519 or mldsa44", algorithm)
+	}
+}
+
 type JWTIssuerFlags struct {
 	Address       string `subcmd:"address,127.0.0.1:0,'listen address for the authentication server (defaults to 127.0.0.1 on an ephemeral port)'"`
 	OneShot       bool   `subcmd:"one-shot,false,shut down the server after serving the first authentication request"`
-	OpenBrowser   bool   `subcmd:"open-browser,false,automatically open the authentication URL in the default browser"`
+	OpenBrowser   bool   `subcmd:"open-browser,true,automatically open the authentication URL in the default browser"`
 	FixedURLPath  string `subcmd:"fixed-url-path,,'fixed URL path for the authentication server (overrides the random path)'"`
 	IssueRedirect bool   `subcmd:"issue-redirect,true,automatically issue a redirect after setting the authentication cookie"`
+	TLSCertFlags
 }
 
 // jwtOpenBrowserFn opens the authentication URL, and is replaced by the tests.
@@ -153,7 +172,7 @@ func runJWTIssuer(ctx context.Context, cfg Config, fv *JWTIssuerFlags) error {
 
 	redirectURL := jwtCfg.Redirect
 	if redirectURL == "" && cfg.WebUI.Enabled && cfg.WebUI.ListenAddress != "" {
-		redirectURL = formatWebURL(cfg.WebUI.ListenAddress)
+		redirectURL = formatWebURL(cfg.WebUI.ListenAddress, cfg.WebUI.TLSCerts.Enabled())
 	}
 
 	issuerOpts := append(jwtCfg.IssuerOptions(false), jwtutil.WithSubject(subject))
@@ -165,6 +184,7 @@ func runJWTIssuer(ctx context.Context, cfg Config, fv *JWTIssuerFlags) error {
 	if err != nil {
 		return fmt.Errorf("failed to create JWT issuer: %w", err)
 	}
+	warnCookieSize(ctx, signer, issuerOpts)
 
 	randBytes := make([]byte, 16)
 	if _, err := rand.Read(randBytes); err != nil {
@@ -200,7 +220,21 @@ func runJWTIssuer(ctx context.Context, cfg Config, fv *JWTIssuerFlags) error {
 	defer func() { _ = ln.Close() }()
 
 	actualAddr := ln.Addr().String()
-	authURL := fmt.Sprintf("http://%s%s", actualAddr, authPath)
+	host, _, err := net.SplitHostPort(actualAddr)
+	if err != nil {
+		return fmt.Errorf("failed to determine host of %s: %w", actualAddr, err)
+	}
+	tlsCerts := mergeTLSCertConfig(jwtCfg.TLSCerts, fv.TLSCertFlags)
+	tlsCfg, err := newServerTLSConfig(ctx, tlsCerts, cfg.ICloudKeychain, host)
+	if err != nil {
+		return err
+	}
+
+	scheme := "http"
+	if tlsCfg != nil {
+		scheme = "https"
+	}
+	authURL := fmt.Sprintf("%s://%s%s", scheme, actualAddr, authPath)
 	fmt.Printf("\nAuthentication URL (visit in browser to set JWT cookie):\n  %s\n\n", authURL)
 	if redirectURL != "" && fv.IssueRedirect {
 		fmt.Printf("After setting the cookie, you will be redirected to:\n  %s\n\n", redirectURL)
@@ -212,13 +246,20 @@ func runJWTIssuer(ctx context.Context, cfg Config, fv *JWTIssuerFlags) error {
 
 	server := &http.Server{
 		Handler:           mux,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+		var serveErr error
+		if tlsCfg != nil {
+			serveErr = server.ServeTLS(ln, "", "")
+		} else {
+			serveErr = server.Serve(ln)
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
 		}
 		close(errCh)
 	}()
@@ -252,4 +293,31 @@ func (c JWTCommand) Issuer(ctx context.Context, flags any, _ []string) error {
 		return fmt.Errorf("no configuration loaded")
 	}
 	return runJWTIssuer(ctx, cfg, fv)
+}
+
+const maxBrowserCookieBytes = 4096
+
+type headerRecorder struct {
+	header http.Header
+}
+
+func (r *headerRecorder) Header() http.Header         { return r.header }
+func (r *headerRecorder) Write(p []byte) (int, error) { return len(p), nil }
+func (r *headerRecorder) WriteHeader(int)             {}
+
+func warnCookieSize(ctx context.Context, signer jwtutil.Signer, opts []jwtutil.JWTIssuerOption) {
+	probeOpts := append(slices.Clone(opts), jwtutil.WithLogger(slog.New(slog.DiscardHandler)))
+	probeHandler, err := jwtutil.NewJWTIssuer(signer, probeOpts...)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return
+	}
+	rec := &headerRecorder{header: make(http.Header)}
+	probeHandler.ServeHTTP(rec, req)
+	if cookieHdr := rec.header.Get("Set-Cookie"); len(cookieHdr) > maxBrowserCookieBytes {
+		fmt.Fprintf(stderr, "warning: Set-Cookie header is %d bytes, exceeding the %d-byte browser cookie limit (browsers will drop it); recreate the key with --algorithm=mldsa44 or ed25519\n", len(cookieHdr), maxBrowserCookieBytes) //nolint:errcheck
+	}
 }

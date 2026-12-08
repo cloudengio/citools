@@ -64,9 +64,14 @@ func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJW
 	}
 
 	handler := websec.NewLocalHost(server.Handler(), secOpts...)
+	tlsCfg, err := newServerTLSConfig(ctx, cfg.WebUI.TLSCerts, cfg.ICloudKeychain, host)
+	if err != nil {
+		return nil, err
+	}
 	srv := &http.Server{
 		Addr:              cfg.WebUI.ListenAddress,
 		Handler:           handler,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Derive every request context from the app context so that cancelling
 		// it (e.g. on Ctrl-C) also cancels in-flight handlers, including the
@@ -75,9 +80,15 @@ func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJW
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	go func() {
-		ctxlog.Info(ctx, "starting web ui", "address", cfg.WebUI.ListenAddress, "verify_jwt", verifyJWT)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			ctxlog.Error(ctx, "web ui server error", "error", err)
+		ctxlog.Info(ctx, "starting web ui", "address", cfg.WebUI.ListenAddress, "verify_jwt", verifyJWT, "tls", tlsCfg != nil)
+		var serveErr error
+		if tlsCfg != nil {
+			serveErr = srv.ListenAndServeTLS("", "")
+		} else {
+			serveErr = srv.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			ctxlog.Error(ctx, "web ui server error", "error", serveErr)
 		}
 	}()
 	return srv, nil
@@ -136,6 +147,7 @@ type RunFlags struct {
 	DeleteOrphanedVMs bool `subcmd:"delete-orphaned-vms,false,delete any orphaned VMs that are found at startup"`
 	NoMenuBar         bool `subcmd:"no-menu-bar,false,disable the macOS menu bar status item"`
 	VerifyJWT         bool `subcmd:"verify-jwt,false,enable JWT verification for the web UI server"`
+	TLSCertFlags
 }
 
 // statusRetention returns how long completed workflow records should be kept in
@@ -218,6 +230,7 @@ func (r RunCommand) runWithUIMode(ctx context.Context, fv *RunFlags, mode ui.Mod
 
 	var backend *webuiBackend
 	if cfg.WebUI.Enabled {
+		cfg.WebUI.TLSCerts = mergeTLSCertConfig(cfg.WebUI.TLSCerts, fv.TLSCertFlags)
 
 		// Start the web UI immediately so it is available (serving config and an
 		// empty-but-live dashboard) while the slower parts of initialization below
@@ -286,7 +299,7 @@ func (r RunCommand) runWithUIMode(ctx context.Context, fv *RunFlags, mode ui.Mod
 
 	webURL := ""
 	if cfg.WebUI.Enabled && cfg.WebUI.ListenAddress != "" {
-		webURL = formatWebURL(cfg.WebUI.ListenAddress)
+		webURL = formatWebURL(cfg.WebUI.ListenAddress, cfg.WebUI.TLSCerts.Enabled())
 	}
 
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -419,11 +432,15 @@ func defaultServiceLogPath() string {
 	return filepath.Join(home, "Library", "Logs", serviceLabel, internal.OrchestratorBinary+".service.out.log")
 }
 
-func formatWebURL(listenAddr string) string {
-	if strings.HasPrefix(listenAddr, ":") {
-		return "http://127.0.0.1" + listenAddr
+func formatWebURL(listenAddr string, tlsEnabled bool) string {
+	scheme := "http://"
+	if tlsEnabled {
+		scheme = "https://"
 	}
-	return "http://" + listenAddr
+	if strings.HasPrefix(listenAddr, ":") {
+		return scheme + "127.0.0.1" + listenAddr
+	}
+	return scheme + listenAddr
 }
 
 // isCleanShutdown reports whether err is a clean shutdown for this command,

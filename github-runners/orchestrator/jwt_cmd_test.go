@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -20,7 +21,7 @@ import (
 	"cloudeng.io/webapp/cookies"
 	"cloudeng.io/webapp/webauth/jwtutil"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/internal/ui"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 )
 
 func TestJWTCreate(t *testing.T) {
@@ -103,6 +104,51 @@ func TestJWTCreate(t *testing.T) {
 	}
 	if string(updated.Token().Value()) == string(info.Token().Value()) {
 		t.Errorf("Create with update=true did not generate a new key")
+	}
+
+	// Test 4: Create an ML-DSA-44 key pair, verify signing and public-key
+	// verification, and check unsupported algorithm rejection.
+	t.Run("algorithm/mldsa44", func(t *testing.T) {
+		alg := "mldsa44"
+		algFile := filepath.Join(t.TempDir(), "orch-"+alg+".json")
+		algFlags := &JWTCreateFlags{
+			KeyID:     "orch-" + alg,
+			KeyUser:   "testuser",
+			Algorithm: alg,
+		}
+		if err := cmd.Create(ctx, algFlags, []string{algFile}); err != nil {
+			t.Fatalf("Create %s failed: %v", alg, err)
+		}
+		algInfo, err := keyscmd.ReadKeyInfoFromLocalJSON(ctx, algFile)
+		if err != nil {
+			t.Fatalf("ReadKeyInfoFromLocalJSON %s failed: %v", alg, err)
+		}
+		pubInfo, err := keyscmd.ReadKeyInfoFromLocalJSON(ctx, strings.TrimSuffix(algFile, ".json")+".pub.json")
+		if err != nil {
+			t.Fatalf("ReadKeyInfoFromLocalJSON pub %s failed: %v", alg, err)
+		}
+		kctx := keys.ContextWithKey(ctx, algInfo)
+		signed, err := signTestToken(t, kctx, algInfo)
+		if err != nil {
+			t.Fatalf("signing with %s key: %v", alg, err)
+		}
+		validator, err := jwtutil.ValidatorForKeys(ctx, pubInfo)
+		if err != nil {
+			t.Fatalf("ValidatorForKeys %s failed: %v", alg, err)
+		}
+		if _, err := validator.ParseAndValidate(ctx, signed); err != nil {
+			t.Fatalf("public key %s failed to verify signed token: %v", alg, err)
+		}
+	})
+
+	for _, badAlg := range []string{"mldsa65", "mldsa87", "rs256"} {
+		if err := cmd.Create(ctx, &JWTCreateFlags{
+			KeyID:     "bad-alg-key",
+			KeyUser:   "testuser",
+			Algorithm: badAlg,
+		}, []string{filepath.Join(t.TempDir(), "bad.json")}); err == nil {
+			t.Errorf("expected an error for unsupported signing algorithm %q", badAlg)
+		}
 	}
 }
 
@@ -357,6 +403,31 @@ func TestGetJWTValidator(t *testing.T) {
 	}
 	if _, err := v1.ParseAndValidate(ctx, tokBytes); err != nil {
 		t.Errorf("ParseAndValidate: %v", err)
+	}
+
+	// Case 1b: an ML-DSA-44 verification key validates a token signed by it.
+	mldsaInfo, err := jwtutil.NewMLDSAKeyInfo("user1", "key-mldsa44", mldsa.MLDSA44())
+	if err != nil {
+		t.Fatalf("NewMLDSAKeyInfo: %v", err)
+	}
+	ims.Add(mldsaInfo)
+	mldsaTokBytes, err := signTestToken(t, ctx, mldsaInfo)
+	if err != nil {
+		t.Fatalf("signTestToken mldsa44: %v", err)
+	}
+	cfgMLDSA := Config{
+		WebUI: WebUIConfig{
+			JWTVerification: &JWTValidatorConfig{
+				VerificationKeys: []keys.KeySpec{mldsaInfo.KeySpec()},
+			},
+		},
+	}
+	vMLDSA, err := getJWTValidator(ctx, cfgMLDSA)
+	if err != nil {
+		t.Fatalf("getJWTValidator mldsa44: %v", err)
+	}
+	if _, err := vMLDSA.ParseAndValidate(ctx, mldsaTokBytes); err != nil {
+		t.Errorf("ParseAndValidate mldsa44: %v", err)
 	}
 
 	// Case 2: no web_ui.jwt_verifier configured fails.

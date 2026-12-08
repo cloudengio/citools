@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,7 +14,7 @@ import (
 
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/webapp/webauth/jwtutil"
-	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 )
 
 func TestStartWebUILocalhostAndJWT(t *testing.T) {
@@ -215,6 +216,53 @@ func TestStartWebUILocalhostAndJWT(t *testing.T) {
 		srv.Handler.ServeHTTP(recRight, reqRight)
 		if recRight.Code != http.StatusOK {
 			t.Errorf("expected 200 OK with custom cookie, got %d: %s", recRight.Code, recRight.Body.String())
+		}
+	})
+
+	t.Run("jwt enabled accepts valid mldsa44 token in cookie", func(t *testing.T) {
+		mldsaKey, err := jwtutil.NewMLDSAKeyInfo("admin", "test-webui-mldsa44", mldsa.MLDSA44())
+		if err != nil {
+			t.Fatalf("NewMLDSAKeyInfo: %v", err)
+		}
+		ims.Add(mldsaKey)
+		mldsaCfg := cfg
+		mldsaCfg.WebUI.JWTVerification = &JWTValidatorConfig{
+			VerificationKeys: []keys.KeySpec{mldsaKey.KeySpec()},
+		}
+		srv, err := startWebUI(ctx, mldsaCfg, backend, true, "jwt")
+		if err != nil {
+			t.Fatalf("startWebUI failed: %v", err)
+		}
+		defer shutdownWebUI(srv)
+
+		signer, err := jwtutil.SignerForKey(ctx, mldsaKey.KeySpec())
+		if err != nil {
+			t.Fatalf("SignerForKey: %v", err)
+		}
+		tok, err := jwt.NewBuilder().
+			Subject("admin").
+			Issuer("github-runner-orchestrator").
+			IssuedAt(time.Now()).
+			Expiration(time.Now().Add(time.Hour)).
+			Build()
+		if err != nil {
+			t.Fatalf("jwt.NewBuilder: %v", err)
+		}
+		tokenBytes, err := signer.Sign(ctx, tok)
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8088/api/v1/config", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.AddCookie(&http.Cookie{
+			Name:  "jwt",
+			Value: string(tokenBytes),
+		})
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("expected 200 OK with valid ML-DSA-44 cookie, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 }
