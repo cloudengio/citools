@@ -44,6 +44,9 @@ func TestCommandFlagDefaults(t *testing.T) {
 	if cf.Draft {
 		t.Error("--draft does not default to false")
 	}
+	if !cf.PreHooks {
+		t.Error("--pre-hooks does not default to true")
+	}
 }
 
 // onFeatureBranch scripts the state every command starts by establishing.
@@ -427,6 +430,194 @@ func TestCreatePRCommitUncommittedRealRepo(t *testing.T) {
 	if committed {
 		t.Fatal("expected committed == false when only untracked files exist")
 	}
+}
+
+func TestCreatePRPreHooks(t *testing.T) {
+	t.Run("runs hooks in order before commit and passes env", func(t *testing.T) {
+		run := newFakeRunner(t)
+		onFeatureBranch(run).
+			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
+			expect("git rev-parse --show-toplevel", "/repo\n", nil).
+			expect("sh -c first-cmd", "hook1 output\n", nil).
+			expect("sh -c second-cmd", "", nil).
+			expect("git status --short --untracked-files=no", "", nil)
+		readyToSummarize(run, "summary").
+			expectPrefix("gh pr create", "https://github.com/o/r/pull/9\n", nil)
+
+		app, out := testApp(t, run, "y\n")
+		app.HookRunner = run
+		app.PreHooks = []PreHookConfig{
+			{Name: "first", Command: "first-cmd"},
+			{Name: "second", Command: "second-cmd", Dir: "pkg"},
+		}
+		if err := app.CreatePR(t.Context(), "feat: hooks", false, true); err != nil {
+			t.Fatalf("CreatePR: %v", err)
+		}
+		if !strings.Contains(out.String(), "hook1 output\n") {
+			t.Errorf("expected hook output in stdout:\n%v", out.String())
+		}
+
+		// Verify directories and env passed to hooks, and order before git status.
+		var hook1Idx, hook2Idx, statusIdx int
+		for i, c := range run.calls {
+			switch c.cmd {
+			case "sh -c first-cmd":
+				hook1Idx = i
+				if c.dir != "/repo" {
+					t.Errorf("hook1 dir = %q, want /repo", c.dir)
+				}
+				wantEnv := []string{
+					"GHPR_BASE=main",
+					"GHPR_BRANCH=my-feature",
+					"GHPR_TITLE=feat: hooks",
+					"GHPR_TOPLEVEL=/repo",
+				}
+				if !slices.Equal(c.env, wantEnv) {
+					t.Errorf("hook1 env = %v, want %v", c.env, wantEnv)
+				}
+			case "sh -c second-cmd":
+				hook2Idx = i
+				if c.dir != filepath.Join("/repo", "pkg") {
+					t.Errorf("hook2 dir = %q, want %q", c.dir, filepath.Join("/repo", "pkg"))
+				}
+			case "git status --short --untracked-files=no":
+				statusIdx = i
+			}
+		}
+		if !(hook1Idx < hook2Idx && hook2Idx < statusIdx) {
+			t.Errorf("unexpected call order: hook1=%d hook2=%d status=%d", hook1Idx, hook2Idx, statusIdx)
+		}
+		run.assertNoUnexpected()
+	})
+
+	t.Run("aborts on hook failure before commit or PR", func(t *testing.T) {
+		run := newFakeRunner(t)
+		onFeatureBranch(run).
+			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
+			expect("git rev-parse --show-toplevel", "/repo\n", nil).
+			expect("sh -c fail-cmd", "replace found\n", errors.New("exit status 1"))
+
+		app, out := testApp(t, run, "y\n")
+		app.HookRunner = run
+		app.PreHooks = []PreHookConfig{
+			{Name: "check-replace", Command: "fail-cmd"},
+			{Name: "never-reached", Command: "echo nope"},
+		}
+		err := app.CreatePR(t.Context(), "feat: hooks", false, true)
+		if err == nil || !strings.Contains(err.Error(), "pre-hook check-replace failed") {
+			t.Fatalf("got error %v, want pre-hook check-replace failed", err)
+		}
+		if !strings.Contains(out.String(), "replace found\n") {
+			t.Errorf("expected failing hook stdout to be shown:\n%v", out.String())
+		}
+		if run.ran(`sh -c "echo nope"`) || run.ran("git status --short --untracked-files=no") {
+			t.Errorf("subsequent hook or git status should not have run: %v", run.calls)
+		}
+	})
+
+	t.Run("skipped when SkipPreHooks is true", func(t *testing.T) {
+		run := newFakeRunner(t)
+		onFeatureBranch(run).
+			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
+			expect("git status --short --untracked-files=no", "", nil)
+		readyToSummarize(run, "summary").
+			expectPrefix("gh pr create", "https://github.com/o/r/pull/10\n", nil)
+
+		app, _ := testApp(t, run, "y\n")
+		app.HookRunner = run
+		app.SkipPreHooks = true
+		app.PreHooks = []PreHookConfig{{Name: "skipped", Command: "should-not-run"}}
+		if err := app.CreatePR(t.Context(), "feat: skip", false, true); err != nil {
+			t.Fatalf("CreatePR: %v", err)
+		}
+		if run.ran("sh -c should-not-run") {
+			t.Error("pre-hook ran despite SkipPreHooks=true")
+		}
+		run.assertNoUnexpected()
+	})
+
+	t.Run("dry run announces pre-hooks without executing", func(t *testing.T) {
+		run := newFakeRunner(t)
+		onFeatureBranch(run).
+			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
+			expect("git rev-parse --show-toplevel", "/repo\n", nil).
+			expect("git status --short --untracked-files=no", "", nil)
+		readyToSummarize(run, "summary")
+
+		var announcements []string
+		announce := func(s string) { announcements = append(announcements, s) }
+		app, _ := testApp(t, run, "")
+		app.DryRun = true
+		app.Git = app.Git.DryRun(announce)
+		app.GH = app.GH.DryRun(announce)
+		app.HookRunner = dryRunner{announce: announce}
+		app.PreHooks = []PreHookConfig{{Name: "check", Command: "exit 1"}}
+		if err := app.CreatePR(t.Context(), "feat: dry", false, true); err != nil {
+			t.Fatalf("CreatePR: %v", err)
+		}
+		if !slices.Contains(announcements, `sh -c "exit 1"`) {
+			t.Errorf("dry-run announcements = %v, want %q", announcements, `sh -c "exit 1"`)
+		}
+	})
+
+	t.Run("real repo pre-hook modifies tracked file and rejects replace", func(t *testing.T) {
+		dir := t.TempDir()
+		r := dirRunner{dir: dir}
+		gitRun := func(args ...string) string {
+			t.Helper()
+			out, err := r.RunEnv(t.Context(), nil, nil, "git", args...)
+			if err != nil {
+				t.Fatalf("git %v: %v", args, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		gitRun("init", "-b", "main")
+		gitRun("config", "user.name", "Test User")
+		gitRun("config", "user.email", "test@example.com")
+
+		goModPath := filepath.Join(dir, "go.mod")
+		if err := os.WriteFile(goModPath, []byte("module example.com/app\n\ngo 1.27\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitRun("add", "go.mod")
+		gitRun("commit", "-m", "initial")
+		gitRun("switch", "-c", "feature")
+
+		// Pre-hook checks for replace directives in go.mod; first with a clean go.mod
+		// and a modification, then with a replace directive.
+		checkReplaceCmd := `for m in $(find . -name go.mod); do if grep -qE '^[[:space:]]*replace[[:space:]]' "$m"; then echo "replace in $m" >&2; exit 1; fi; done`
+
+		app := &App{
+			Git:        NewGit(r),
+			GH:         NewGH(r),
+			Base:       "main",
+			Stdout:     &bytes.Buffer{},
+			HookRunner: execRunner{},
+			PreHooks: []PreHookConfig{
+				{Name: "check-replace", Command: checkReplaceCmd},
+				{Name: "touch-gomod", Command: `printf "\n// tidied\n" >> go.mod`},
+			},
+		}
+		if err := app.runPreHooks(t.Context(), "feature", "chore: tidy"); err != nil {
+			t.Fatalf("runPreHooks failed unexpectedly: %v", err)
+		}
+		status, err := app.Git.StatusShort(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(status, "M go.mod") {
+			t.Errorf("expected go.mod to be modified by pre-hook, status=%q", status)
+		}
+
+		// Now add a replace directive and verify the pre-hook rejects it.
+		if err := os.WriteFile(goModPath, []byte("module example.com/app\n\nreplace example.com/dep => ../dep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = app.runPreHooks(t.Context(), "feature", "chore: tidy")
+		if err == nil || !strings.Contains(err.Error(), "replace in ./go.mod") {
+			t.Errorf("got error %v, want error mentioning replace in ./go.mod", err)
+		}
+	})
 }
 
 func TestUpdateSummary(t *testing.T) {

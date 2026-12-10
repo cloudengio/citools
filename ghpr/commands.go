@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 )
 
@@ -26,6 +27,10 @@ type App struct {
 	AssumeYes          bool
 	DryRun             bool
 	ShowSummaryCommand bool
+	SkipPreHooks       bool
+	PreHooks           []PreHookConfig
+	HookRunner         Runner
+	Log                func(string, ...any)
 
 	// reader buffers Stdin across confirmations. It has to be kept: a
 	// reader made per question buffers what it did not use and discards it,
@@ -100,6 +105,10 @@ func (a *App) CreatePR(ctx context.Context, title string, draft, push bool) erro
 		return nil
 	}
 
+	if err := a.runPreHooks(ctx, branch, title); err != nil {
+		return err
+	}
+
 	committed, err := a.commitUncommitted(ctx, branch, title)
 	if err != nil {
 		return err
@@ -129,6 +138,53 @@ func (a *App) CreatePR(ctx context.Context, title string, draft, push bool) erro
 	}
 	if url != "" {
 		a.printf("created %v\n", url)
+	}
+	return nil
+}
+
+// runPreHooks runs any configured create-pr pre-hooks in the repository root
+// before uncommitted changes are staged and committed.
+func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
+	if a.SkipPreHooks || len(a.PreHooks) == 0 {
+		return nil
+	}
+	toplevel, err := a.Git.Toplevel(ctx)
+	if err != nil {
+		return err
+	}
+	runner := a.HookRunner
+	if runner == nil {
+		runner = execRunner{}
+	}
+	env := []string{
+		"GHPR_BASE=" + a.Base,
+		"GHPR_BRANCH=" + branch,
+		"GHPR_TITLE=" + title,
+		"GHPR_TOPLEVEL=" + toplevel,
+	}
+	for i, h := range a.PreHooks {
+		name := h.Name
+		if name == "" {
+			name = fmt.Sprintf("pre-hook %d", i+1)
+		}
+		dir := toplevel
+		if h.Dir != "" {
+			if filepath.IsAbs(h.Dir) {
+				dir = h.Dir
+			} else {
+				dir = filepath.Join(toplevel, h.Dir)
+			}
+		}
+		if a.Log != nil {
+			a.Log("running pre-hook %s", name)
+		}
+		out, err := runWithDirEnv(ctx, runner, dir, env, nil, "sh", "-c", h.Command)
+		if len(out) > 0 && !a.DryRun {
+			a.printf("%s", out)
+		}
+		if err != nil {
+			return fmt.Errorf("pre-hook %s failed: %w", name, err)
+		}
 	}
 	return nil
 }

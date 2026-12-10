@@ -70,6 +70,42 @@ func TestConfigValidation(t *testing.T) {
 			},
 			wantP: "default prompt",
 		},
+		{
+			name: "valid pre-hooks",
+			cfg: Config{
+				Prompt: "default prompt",
+				CreatePR: CreatePRConfig{
+					PreHooks: []PreHookConfig{
+						{Name: "tidy", Command: "go mod tidy"},
+					},
+				},
+			},
+			wantP: "default prompt",
+		},
+		{
+			name: "empty pre-hook command with name",
+			cfg: Config{
+				Prompt: "default prompt",
+				CreatePR: CreatePRConfig{
+					PreHooks: []PreHookConfig{
+						{Name: "broken", Command: "   "},
+					},
+				},
+			},
+			wantErr: "create_pr.pre_hooks[0] (broken): command must not be empty",
+		},
+		{
+			name: "empty pre-hook command without name",
+			cfg: Config{
+				Prompt: "default prompt",
+				CreatePR: CreatePRConfig{
+					PreHooks: []PreHookConfig{
+						{Command: ""},
+					},
+				},
+			},
+			wantErr: "create_pr.pre_hooks[0]: command must not be empty",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
@@ -110,6 +146,29 @@ func TestParseConfigFile(t *testing.T) {
 	}
 	if !strings.Contains(cfg.Prompt, "Custom instructions for PR.") {
 		t.Errorf("unexpected prompt: %q", cfg.Prompt)
+	}
+
+	// Parse create_pr.pre_hooks.
+	hookPath := filepath.Join(tmpDir, "hooks.yaml")
+	hookContent := `prompt: Custom prompt
+create_pr:
+  pre_hooks:
+    - name: check-go-mod
+      command: grep -q replace go.mod && exit 1 || true
+      dir: sub
+`
+	if err := os.WriteFile(hookPath, []byte(hookContent), 0600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	var hookCfg Config
+	if err := cmdyaml.ParseConfigFilesStrict(t.Context(), &hookCfg, hookPath); err != nil {
+		t.Fatalf("parse hook config: %v", err)
+	}
+	if err := hookCfg.Validate(); err != nil {
+		t.Fatalf("validate hook config: %v", err)
+	}
+	if len(hookCfg.CreatePR.PreHooks) != 1 || hookCfg.CreatePR.PreHooks[0].Name != "check-go-mod" || hookCfg.CreatePR.PreHooks[0].Dir != "sub" {
+		t.Errorf("unexpected pre_hooks: %+v", hookCfg.CreatePR.PreHooks)
 	}
 
 	// Strict parsing fails with unexpected fields.

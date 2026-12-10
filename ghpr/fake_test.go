@@ -16,6 +16,7 @@ import (
 // fakeCall is one command a fakeRunner was asked to run.
 type fakeCall struct {
 	cmd   string // as commandLine renders it
+	dir   string
 	stdin string
 	env   []string
 }
@@ -70,14 +71,18 @@ func (f *fakeRunner) expectPrefix(cmd, out string, err error) *fakeRunner {
 }
 
 func (f *fakeRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-	return f.RunEnv(ctx, nil, stdin, name, args...)
+	return f.RunDirEnv(ctx, "", nil, stdin, name, args...)
 }
 
-func (f *fakeRunner) RunEnv(_ context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+func (f *fakeRunner) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+	return f.RunDirEnv(ctx, "", env, stdin, name, args...)
+}
+
+func (f *fakeRunner) RunDirEnv(_ context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := commandLine(name, args)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, fakeCall{cmd: cmd, stdin: string(stdin), env: append([]string(nil), env...)})
+	f.calls = append(f.calls, fakeCall{cmd: cmd, dir: dir, stdin: string(stdin), env: append([]string(nil), env...)})
 	if q := f.queue[cmd]; len(q) > 0 {
 		res := q[0]
 		f.queue[cmd] = q[1:]
