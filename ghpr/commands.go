@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -26,6 +28,12 @@ type App struct {
 	AssumeYes          bool
 	DryRun             bool
 	ShowSummaryCommand bool
+	SkipPreHooks       bool
+	PreHooks           []PreHookConfig
+	HookRunner         HookRunner
+	// Stderr is where a pre-hook's standard error goes; nil is os.Stderr.
+	Stderr io.Writer
+	Log    func(string, ...any)
 
 	// reader buffers Stdin across confirmations. It has to be kept: a
 	// reader made per question buffers what it did not use and discards it,
@@ -100,6 +108,10 @@ func (a *App) CreatePR(ctx context.Context, title string, draft, push bool) erro
 		return nil
 	}
 
+	if err := a.runPreHooks(ctx, branch, title); err != nil {
+		return err
+	}
+
 	committed, err := a.commitUncommitted(ctx, branch, title)
 	if err != nil {
 		return err
@@ -129,6 +141,57 @@ func (a *App) CreatePR(ctx context.Context, title string, draft, push bool) erro
 	}
 	if url != "" {
 		a.printf("created %v\n", url)
+	}
+	return nil
+}
+
+// runPreHooks runs any configured create-pr pre-hooks in the repository root
+// before uncommitted changes are staged and committed.
+func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
+	if a.SkipPreHooks || len(a.PreHooks) == 0 {
+		return nil
+	}
+	toplevel, err := a.Git.Toplevel(ctx)
+	if err != nil {
+		return err
+	}
+	var runner HookRunner = execRunner{}
+	if a.HookRunner != nil {
+		runner = a.HookRunner
+	}
+	stderr := a.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	env := []string{
+		"GHPR_BASE=" + a.Base,
+		"GHPR_BRANCH=" + branch,
+		"GHPR_TITLE=" + title,
+		"GHPR_TOPLEVEL=" + toplevel,
+	}
+	for i, h := range a.PreHooks {
+		name := h.Name
+		if name == "" {
+			name = fmt.Sprintf("#%d", i+1)
+		}
+		dir := toplevel
+		if h.Dir != "" {
+			if filepath.IsAbs(h.Dir) {
+				dir = h.Dir
+			} else {
+				dir = filepath.Join(toplevel, h.Dir)
+			}
+		}
+		if a.Log != nil {
+			a.Log("running pre-hook %s", name)
+		}
+		// The hook's output goes straight to the terminal as it is produced,
+		// standard error included: a hook is watched, and what it says on
+		// standard error, such as the warnings of go mod tidy, is as much for
+		// the user as what it says on standard output.
+		if err := runner.RunHook(ctx, dir, env, a.Stdout, stderr, h.Command); err != nil {
+			return fmt.Errorf("pre-hook %s failed: %w", name, err)
+		}
 	}
 	return nil
 }

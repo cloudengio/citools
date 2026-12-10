@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"cloudeng.io/file"
+	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/webapp"
 )
 
@@ -142,7 +142,7 @@ func TestNewServerTLSConfig(t *testing.T) {
 	// Keychain item creates when missing, reuses when valid, and updates when
 	// algorithm changes.
 	memFS := newMemKeychainFS()
-	kctx := file.ContextWithReadWriteFileFS(ctx, memFS)
+	kctx := keyscmd.ContextWithReadWriteKeychainFS(ctx, memFS)
 	kcCfg := TLSCertConfig{SelfSignedKeychainItem: "orch-webui-tls"}
 	kcFirst, err := newServerTLSConfig(kctx, kcCfg, ICloudKeychainConfig{})
 	if err != nil {

@@ -3,44 +3,44 @@ module github.com/cloudengio/citools/runners/macos/orchestrator
 go 1.27.4
 
 require (
-	cloudeng.io/algo v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/cmdutil v0.0.0-20261208041607-9ee5e3e8e2c0
+	cloudeng.io/algo v0.0.0-20261210163815-31be6c26f71c
+	cloudeng.io/cmdutil v0.0.0-20261210163815-31be6c26f71c
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
-	cloudeng.io/file v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/logging v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/macos v0.0.0-20261205173016-83ca4b716555
-	cloudeng.io/net v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/os v0.0.0-20261208041607-9ee5e3e8e2c0
+	cloudeng.io/file v0.0.0-20261210163815-31be6c26f71c
+	cloudeng.io/logging v0.0.0-20261210163815-31be6c26f71c
+	cloudeng.io/macos v0.0.0-20261209163324-3796f8e74315
+	cloudeng.io/net v0.0.0-20261210163815-31be6c26f71c
+	cloudeng.io/os v0.0.0-20261210163815-31be6c26f71c
+	cloudeng.io/security v0.0.0-20261210163815-31be6c26f71c
 	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/vms v0.0.0-20261208041607-9ee5e3e8e2c0
+	cloudeng.io/vms v0.0.0-20261210163815-31be6c26f71c
 	cloudeng.io/webapi/clients/github v0.0.0-20261207154434-839a8a2d9bd3
 	cloudeng.io/webapi/operations v0.0.0-20261207154434-839a8a2d9bd3
-	cloudeng.io/webapp v0.0.0-20261208045213-ed9066ad97bf
-	github.com/getkin/kin-openapi v0.153.0
+	cloudeng.io/webapp v0.0.0-20261210013934-6e9df4a8805b
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-github/v89 v89.0.0
 	github.com/lestrrat-go/jwx/v4 v4.7.2
 	github.com/oapi-codegen/runtime v1.10.0
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v3 v3.0.1
 	howett.net/plist v1.0.1
 )
 
 require (
-	cloudeng.io/cicd v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
+	cloudeng.io/cicd v0.0.0-20261210163815-31be6c26f71c // indirect
 	cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 // indirect
-	cloudeng.io/encoding v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
-	cloudeng.io/io v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
+	cloudeng.io/encoding v0.0.0-20261210163815-31be6c26f71c // indirect
+	cloudeng.io/io v0.0.0-20261210163815-31be6c26f71c // indirect
 	cloudeng.io/path v0.0.10-0.20260312171538-61fcde6ce278 // indirect
-	cloudeng.io/security v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
-	cloudeng.io/sys v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
-	cloudeng.io/types v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
+	cloudeng.io/sys v0.0.0-20261210163815-31be6c26f71c // indirect
+	cloudeng.io/types v0.0.0-20261210163815-31be6c26f71c // indirect
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6 // indirect
 	github.com/docker/cli v29.10.1+incompatible // indirect
-	github.com/docker/docker-credential-helpers v0.9.13 // indirect
+	github.com/docker/docker-credential-helpers v0.9.14 // indirect
 	github.com/dprotaso/go-yit v0.0.0-20220510233725-9ba8df137936 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-openapi/jsonpointer v1.0.4 // indirect
@@ -60,11 +60,11 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/tools v0.53.0 // indirect
 	gotest.tools/v3 v3.5.2 // indirect
 )

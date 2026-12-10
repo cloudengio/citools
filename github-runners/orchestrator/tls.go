@@ -9,7 +9,9 @@ import (
 	"context"
 	"crypto/tls"
 
+	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/file"
+	"cloudeng.io/file/localfs"
 	"cloudeng.io/webapp"
 )
 
@@ -78,13 +80,19 @@ func newServerTLSConfig(ctx context.Context, cfg TLSCertConfig, kc ICloudKeychai
 		cacheName := cfg.SelfSignedCache
 		if cfg.SelfSignedKeychainItem != "" {
 			cacheName = cfg.SelfSignedKeychainItem
-			if s, ok := file.ReadWriteFileFSFromContext(ctx); ok && s != nil {
+			if s, ok := keyscmd.ReadWriteKeychainFSFromContext(ctx); ok && s != nil {
 				store = s
 			} else {
 				store, err = newSelfSignedKeychainFS(kc)
 				if err != nil {
 					return nil, err
 				}
+			}
+		} else if cacheName != "" {
+			if s, ok := file.ReadWriteFileFSFromContext(ctx); ok && s != nil {
+				store = s
+			} else {
+				store = localfs.New(localfs.WithFileLocking())
 			}
 		}
 		alg := cmp.Or(cfg.SelfSignedAlgorithm, webapp.SelfSignedKeyMLDSA65)

@@ -105,8 +105,9 @@ type DiffScopeFlags struct {
 
 // CreateFlags are the flags for create-pr.
 type CreateFlags struct {
-	Draft bool `subcmd:"draft,false,create the pull request as a draft"`
-	Push  bool `subcmd:"push,true,push the branch to origin if it is not there yet"`
+	Draft    bool `subcmd:"draft,false,create the pull request as a draft"`
+	Push     bool `subcmd:"push,true,push the branch to origin if it is not there yet"`
+	PreHooks bool `subcmd:"pre-hooks,true,run configured pre-hooks before committing and creating the pull request"`
 	DiffScopeFlags
 	SummaryCommandFlags
 }
@@ -212,9 +213,11 @@ func newApp(ctx context.Context) *App {
 	gh.notify = func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "ghpr: "+format, args...)
 	}
+	var hookRunner HookRunner = execRunner{}
 	if globalFlags.DryRun {
 		announce := func(cmd string) { fmt.Printf("would run: %v\n", cmd) }
 		git, gh = git.DryRun(announce), gh.DryRun(announce)
+		hookRunner = dryRunner{announce: announce}
 	}
 	cfg, _ := cmdutil.ContextValue[Config](ctx)
 	return &App{
@@ -236,6 +239,9 @@ func newApp(ctx context.Context) *App {
 		AssumeYes:          globalFlags.Yes,
 		DryRun:             globalFlags.DryRun,
 		ShowSummaryCommand: globalFlags.ShowSummaryCommand || globalFlags.ShowCommand,
+		PreHooks:           cfg.CreatePR.PreHooks,
+		HookRunner:         hookRunner,
+		Log:                logf,
 	}
 }
 
@@ -249,6 +255,7 @@ func createPR(ctx context.Context, flags any, args []string) error {
 	if cf.ShowSummaryCommand || cf.ShowCommand {
 		app.ShowSummaryCommand = true
 	}
+	app.SkipPreHooks = !cf.PreHooks
 	return app.CreatePR(ctx, args[0], cf.Draft, cf.Push)
 }
 
