@@ -116,9 +116,11 @@ cloudeng_repos: &cloudeng_repos
   user_id: cnicolaou
   runners: *runner_config
 
-onyourbehalf_token: &onyourbehalf_token
+onyourbehalf_repos: &onyourbehalf_repos
+  owner: "onyourbehalf"
   key_id: github-onyourbehalf-runner-token
   user_id: cnicolaou
+  runners: *runner_config
 
 repositories:
   - repo: "go.pkgs"
@@ -141,10 +143,14 @@ repositories:
     <<: *cloudeng_repos
   - repo: "go.bio"
     <<: *cloudeng_repos
-  - owner: "onyourbehalf"
-    repo: "core"
-    <<: *onyourbehalf_token
-    runners: *runner_config
+  - repo: "go.oauth2"
+    <<: *cloudeng_repos
+  - repo: "ai"
+    <<: *cloudeng_repos
+  - repo: "core"
+    <<: *onyourbehalf_repos
+  - repo: "finance"
+    <<: *cloudeng_repos
 
 webhook:
   relay_url: "https://onyourbehalf.ai:10444/webhooks/github_workflows/relay"

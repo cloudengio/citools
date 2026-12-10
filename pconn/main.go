@@ -175,10 +175,10 @@ var loggerPrehook = subcmd.LoggerHook("withLoggerPrehook", func(ctx context.Cont
 // it to the context.
 func loadConfigPrehook(ctx context.Context) (context.Context, string, subcmd.PostHook, error) {
 	hook := cmdconfig.ConfigHook[Config]{
-		Files:        &globalFlags.Config,
-		Spec:         configSpec(),
-		Required:     true,
-		ParseOptions: []cmdyaml.Option{cmdyaml.WithStrictFields(true)},
+		Files:            &globalFlags.Config,
+		Spec:             configSpec(),
+		Required:         true,
+		YAMLParseOptions: []cmdyaml.Option{cmdyaml.WithStrictFields(true)},
 	}
 	return hook.Run(ctx)
 }

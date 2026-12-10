@@ -12,8 +12,10 @@ import (
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/keys"
+	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/cmdutil/subcmd"
 	"cloudeng.io/logging/ctxlog"
+	macoscmdutil "cloudeng.io/macos/cmdutil"
 	macoskeychain "cloudeng.io/macos/keychain/plugin"
 )
 
@@ -33,8 +35,15 @@ func withKeysPrehook(ctx context.Context) (context.Context, string, subcmd.PostH
 		return ctx, id, postHook, fmt.Errorf("no config in context")
 	}
 
+	kcCfg := cfg.ICloudKeychain.Config
+	kcCfg.UpdateInPlace = true
+	var err error
+	ctx, err = macoscmdutil.WithKeychainFS(ctx, kcCfg)
+	if err != nil {
+		return ctx, id, postHook, fmt.Errorf("error creating keychain filesystem: %v", err)
+	}
+
 	if len(cfg.ICloudKeychain.Items) > 0 {
-		var err error
 		ctx, err = loadKeychain(ctx, ks, cfg.ICloudKeychain)
 		if err != nil {
 			return ctx, id, postHook, fmt.Errorf("error loading keychain: %v", err)
@@ -44,10 +53,9 @@ func withKeysPrehook(ctx context.Context) (context.Context, string, subcmd.PostH
 }
 
 func loadKeychain(ctx context.Context, ims *keys.InMemoryKeyStore, cfg ICloudKeychainConfig) (context.Context, error) {
-
-	fs, err := cfg.FS(false)
-	if err != nil {
-		return ctx, fmt.Errorf("error creating keychain filesystem: %v", err)
+	fs, ok := keyscmd.ReadOnlyKeychainFSFromContext(ctx)
+	if !ok {
+		return ctx, fmt.Errorf("no read-only keychain filesystem in context")
 	}
 	for _, item := range cfg.Items {
 		if err := ims.ReadYAML(ctx, fs, item); err != nil {

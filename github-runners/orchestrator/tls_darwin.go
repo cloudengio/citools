@@ -10,6 +10,8 @@ import (
 	"fmt"
 
 	"cloudeng.io/file"
+	macoskeychain "cloudeng.io/macos/keychain/plugin"
+	"cloudeng.io/security/keys/keychain/plugins"
 )
 
 // newSelfSignedKeychainFS returns a writable macOS keychain filesystem with
@@ -18,7 +20,12 @@ import (
 func newSelfSignedKeychainFS(cfg ICloudKeychainConfig) (file.ReadWriteFileFS, error) {
 	kcCfg := cfg.Config
 	kcCfg.UpdateInPlace = true
-	fs, err := kcCfg.FS(true)
+	opts, err := kcCfg.Options()
+	if err != nil {
+		return nil, fmt.Errorf("error creating writable keychain filesystem: %w", err)
+	}
+	opts = append(opts, plugins.WithWritable(true))
+	fs, err := macoskeychain.NewFS(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating writable keychain filesystem: %w", err)
 	}

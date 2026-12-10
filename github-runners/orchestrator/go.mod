@@ -4,13 +4,13 @@ go 1.27.4
 
 require (
 	cloudeng.io/algo v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/cmdutil v0.0.0-20261208041607-9ee5e3e8e2c0
+	cloudeng.io/cmdutil v0.0.0-20261210011459-8184b45309b6
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
 	cloudeng.io/file v0.0.0-20261208041607-9ee5e3e8e2c0
 	cloudeng.io/logging v0.0.0-20261208041607-9ee5e3e8e2c0
 	cloudeng.io/macos v0.0.0-20261205173016-83ca4b716555
 	cloudeng.io/net v0.0.0-20261208041607-9ee5e3e8e2c0
-	cloudeng.io/os v0.0.0-20261208041607-9ee5e3e8e2c0
+	cloudeng.io/os v0.0.0-20261209042949-c0f7249fdd54
 	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/vms v0.0.0-20261208041607-9ee5e3e8e2c0
@@ -35,8 +35,8 @@ require (
 	cloudeng.io/io v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
 	cloudeng.io/path v0.0.10-0.20260312171538-61fcde6ce278 // indirect
 	cloudeng.io/security v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
-	cloudeng.io/sys v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
-	cloudeng.io/types v0.0.0-20261208041607-9ee5e3e8e2c0 // indirect
+	cloudeng.io/sys v0.0.0-20261209042949-c0f7249fdd54 // indirect
+	cloudeng.io/types v0.0.0-20261209042949-c0f7249fdd54 // indirect
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6 // indirect
 	github.com/docker/cli v29.10.1+incompatible // indirect
