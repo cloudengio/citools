@@ -119,6 +119,16 @@ func (g *Git) RevParse(ctx context.Context, ref string) (string, error) {
 	return sha, nil
 }
 
+// EmptyTree returns the hash of the empty tree in the repository's object
+// format, which is the diff base for a commit with no parent.
+func (g *Git) EmptyTree(ctx context.Context) (string, error) {
+	sha, err := g.output(ctx, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return "", fmt.Errorf("cannot compute the empty tree hash: %w", err)
+	}
+	return sha, nil
+}
+
 // TreeHash returns the hash of the tree that ref points at, ie. the content of
 // the repository at that commit rather than the commit itself. Two refs with
 // the same tree hash hold identical content however they came by it, which is

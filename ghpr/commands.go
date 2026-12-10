@@ -565,15 +565,75 @@ func (a *App) deleteMergedBranch(ctx context.Context, branch, mergeSHA string, a
 	return nil
 }
 
+// SummarizeCommit generates a summary for the specified git revision (defaulting
+// to HEAD). When rewrite is true, it rewrites the commit (and any descendants up
+// to HEAD) to append the summary to its existing body, replacing any summary a
+// previous run added, and optionally force-pushes the branch to origin.
+func (a *App) SummarizeCommit(ctx context.Context, rev string, rewrite, push bool) error {
+	if push && !rewrite {
+		return fmt.Errorf("--push requires --rewrite")
+	}
+	if rev == "" {
+		rev = "HEAD"
+	}
+	targetSHA, err := a.Git.RevParse(ctx, rev+"^{commit}")
+	if err != nil {
+		return err
+	}
+	targetCommit, err := a.Git.ReadCommit(ctx, targetSHA)
+	if err != nil {
+		return err
+	}
+	var from string
+	if len(targetCommit.Parents) > 0 {
+		from = targetCommit.Parents[0]
+	} else if from, err = a.Git.EmptyTree(ctx); err != nil {
+		return err
+	}
+
+	if a.ShowSummaryCommand {
+		cmd, err := a.Summarizer.CommandRange(ctx, from, targetSHA)
+		if err != nil {
+			return err
+		}
+		a.printf("%s\n", cmd)
+		return nil
+	}
+
+	var branch, headSHA string
+	if rewrite {
+		branch, headSHA, err = a.prepareCommitRewrite(ctx, "summarize-commit", rev, targetSHA)
+		if err != nil {
+			return err
+		}
+	}
+
+	summary, err := a.Summarizer.SummarizeRange(ctx, from, targetSHA)
+	if err != nil {
+		return err
+	}
+	if !rewrite {
+		a.printf("%s\n", summary)
+		return nil
+	}
+
+	newMsg := withSummary(targetCommit.Message, summary)
+	return a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+}
+
 // WriteNotesAsCommits rewrites the commit at rev to replace its commit body
-// with its git note (keeping the original subject line), re-parents all
-// descendants up to HEAD onto the rewritten commit, updates the checked-out
-// branch, and optionally force-pushes it to origin.
+// with the git note attached to it, replays every descendant commit up to
+// HEAD onto the rewritten commit, updates the checked-out branch, and
+// optionally force-pushes it to origin.
 func (a *App) WriteNotesAsCommits(ctx context.Context, rev string, push bool) error {
 	branch, targetSHA, headSHA, targetCommit, newMsg, err := a.prepareWriteNotes(ctx, rev)
 	if err != nil {
 		return err
 	}
+	return a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+}
+
+func (a *App) applyCommitRewrite(ctx context.Context, branch, targetSHA, headSHA string, targetCommit *Commit, newMsg string, push bool) error {
 	commits := []string{targetSHA}
 	if targetSHA != headSHA {
 		descendants, err := a.Git.RevList(ctx, targetSHA+"..HEAD")
@@ -611,35 +671,51 @@ func (a *App) WriteNotesAsCommits(ctx context.Context, rev string, push bool) er
 	return nil
 }
 
-func (a *App) prepareWriteNotes(ctx context.Context, rev string) (branch, targetSHA, headSHA string, targetCommit *Commit, newMsg string, err error) {
-	branch, err = a.Git.CurrentBranch(ctx)
+func (a *App) checkRewriteBranchAndTree(ctx context.Context, cmdName string) (string, error) {
+	branch, err := a.Git.CurrentBranch(ctx)
 	if err != nil {
-		return "", "", "", nil, "", err
+		return "", err
 	}
 	if branch == "HEAD" {
-		return "", "", "", nil, "", fmt.Errorf("write-notes-as-commits requires a checked-out branch, not a detached HEAD")
+		return "", fmt.Errorf("%s requires a checked-out branch, not a detached HEAD", cmdName)
 	}
 	dirty, err := a.Git.WorkingTreeDirty(ctx)
 	if err != nil {
-		return "", "", "", nil, "", err
+		return "", err
 	}
 	if dirty {
-		return "", "", "", nil, "", fmt.Errorf("working tree has uncommitted changes: commit or stash them before rewriting history")
+		return "", fmt.Errorf("working tree has uncommitted changes: commit or stash them before rewriting history")
 	}
+	return branch, nil
+}
+
+func (a *App) prepareCommitRewrite(ctx context.Context, cmdName, rev, targetSHA string) (branch, headSHA string, err error) {
+	branch, err = a.checkRewriteBranchAndTree(ctx, cmdName)
+	if err != nil {
+		return "", "", err
+	}
+	headSHA, err = a.Git.RevParse(ctx, "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	anc, err := a.Git.IsAncestor(ctx, targetSHA, "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	if !anc {
+		return "", "", fmt.Errorf("%v (%s) is not an ancestor of %v", rev, shortSHA(targetSHA), branch)
+	}
+	return branch, headSHA, nil
+}
+
+func (a *App) prepareWriteNotes(ctx context.Context, rev string) (branch, targetSHA, headSHA string, targetCommit *Commit, newMsg string, err error) {
 	targetSHA, err = a.Git.RevParse(ctx, rev+"^{commit}")
 	if err != nil {
 		return "", "", "", nil, "", err
 	}
-	headSHA, err = a.Git.RevParse(ctx, "HEAD")
+	branch, headSHA, err = a.prepareCommitRewrite(ctx, "write-notes-as-commits", rev, targetSHA)
 	if err != nil {
 		return "", "", "", nil, "", err
-	}
-	anc, err := a.Git.IsAncestor(ctx, targetSHA, "HEAD")
-	if err != nil {
-		return "", "", "", nil, "", err
-	}
-	if !anc {
-		return "", "", "", nil, "", fmt.Errorf("%v (%s) is not an ancestor of %v", rev, shortSHA(targetSHA), branch)
 	}
 	note := a.Git.Note(ctx, targetSHA)
 	if strings.TrimSpace(note) == "" {
@@ -658,6 +734,18 @@ func formatNoteCommitMessage(subject, note string) string {
 		return body + "\n"
 	}
 	return subject + "\n\n" + body + "\n"
+}
+
+// summaryMarker separates a commit's own body from the summary that
+// summarize-commit appends to it.
+const summaryMarker = "---- ghpr summary ----"
+
+// withSummary returns msg with summary appended after summaryMarker, replacing
+// anything after an existing marker so that rerunning does not stack summaries.
+func withSummary(msg, summary string) string {
+	own, _, _ := strings.Cut(msg, summaryMarker)
+	own = strings.TrimRight(own, "\n \t")
+	return own + "\n\n" + summaryMarker + "\n" + strings.TrimSpace(summary) + "\n"
 }
 
 func (a *App) rewriteCommits(ctx context.Context, commits []string, targetCommit *Commit, newMsg string) (string, error) {

@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
@@ -65,6 +66,12 @@ commands:
     summary: list commits that have git notes, newest first, as candidates for write-notes-as-commits
     args:
       - "[<rev>] - revision or range to inspect; defaults to HEAD"
+  - name: summarize-commit
+    summary: create a summary for an existing git revision and optionally append it to that commit's message
+    args:
+      - "[<rev>] - revision to summarize; defaults to HEAD"
+  - name: pr-dashboard
+    summary: serve a web UI showing active pull requests across configured repositories
   - name: completions
     summary: generate shell completion scripts (bash or zsh)
     args:
@@ -149,6 +156,22 @@ type ListCommitsWithNotesFlags struct{}
 type UpdateFlags struct {
 	DiffScopeFlags
 	SummaryCommandFlags
+}
+
+// SummarizeCommitFlags are the flags for summarize-commit.
+type SummarizeCommitFlags struct {
+	Rewrite bool `subcmd:"rewrite,false,rewrite the commit (and any descendants up to HEAD) to append the generated description to its message"`
+	Push    bool `subcmd:"push,false,push the rewritten branch to origin with --force-with-lease; requires --rewrite"`
+	DiffScopeFlags
+	SummaryCommandFlags
+}
+
+// PRDashboardFlags are the flags for pr-dashboard.
+type PRDashboardFlags struct {
+	ListenAddr   string        `subcmd:"address,,'HTTP listen address for the dashboard (overrides pr_dashboard.listen_address; default 127.0.0.1:0)'"`
+	PollInterval time.Duration `subcmd:"poll-interval,0s,'GitHub API poll interval (overrides pr_dashboard.poll_interval; default 30s)'"`
+	Repos        string        `subcmd:"repos,,'comma-separated list of owner/repo repositories (overrides pr_dashboard.repos)'"`
+	OpenBrowser  bool          `subcmd:"open-browser,true,open the dashboard URL in the default browser"`
 }
 
 // appDir is ghpr's own directory within each of the user's configuration
@@ -321,6 +344,31 @@ func listCommitsWithNotes(ctx context.Context, _ any, args []string) error {
 	return newApp(ctx).ListCommitsWithNotes(ctx, rev)
 }
 
+func summarizeCommit(ctx context.Context, flags any, args []string) error {
+	if len(args) > 1 {
+		return fmt.Errorf("summarize-commit takes at most one git revision")
+	}
+	rev := ""
+	if len(args) == 1 {
+		rev = args[0]
+	}
+	sf := flags.(*SummarizeCommitFlags)
+	app := newApp(ctx)
+	app.Summarizer.diffFromToplevel = sf.CwdToGitToplevel
+	if sf.ShowSummaryCommand || sf.ShowCommand {
+		app.ShowSummaryCommand = true
+	}
+	return app.SummarizeCommit(ctx, rev, sf.Rewrite, sf.Push)
+}
+
+func prDashboard(ctx context.Context, flags any, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("pr-dashboard takes no positional arguments")
+	}
+	cfg, _ := cmdutil.ContextValue[Config](ctx)
+	return servePRDashboard(ctx, cfg, flags.(*PRDashboardFlags))
+}
+
 func createCLI() *subcmd.CommandSetYAML {
 	configCmds := cmdconfig.ConfigCommands[Config]{Summary: "root configuration options\n"}
 	cmdSet := subcmd.MustFromYAMLTemplate(cmdSpec, cmdconfig.ConfigExtension(configCmds))
@@ -337,6 +385,10 @@ func createCLI() *subcmd.CommandSetYAML {
 	cmdSet.Set("write-notes-as-commits").MustSetPreHooks(configPrehook)
 	cmdSet.Set("list-commits-with-notes").MustRunner(listCommitsWithNotes, &ListCommitsWithNotesFlags{})
 	cmdSet.Set("list-commits-with-notes").MustSetPreHooks(configPrehook)
+	cmdSet.Set("summarize-commit").MustRunner(summarizeCommit, &SummarizeCommitFlags{})
+	cmdSet.Set("summarize-commit").MustSetPreHooks(configPrehook)
+	cmdSet.Set("pr-dashboard").MustRunner(prDashboard, &PRDashboardFlags{})
+	cmdSet.Set("pr-dashboard").MustSetPreHooks(configPrehook)
 	cmdSet.Set("completions").MustRunner(
 		shells.Runner(cmdSet.CommandSet, nil),
 		&shells.Flags{},
