@@ -29,7 +29,7 @@ prompts:
 #   pre_hooks:
 #     - name: check-go-mod-replace
 #       command: |
-#         for m in $(find . -name go.mod -not -path '*/.*'); do
+#         for m in $(find . -name go.mod -not -path '*/.*' -not -path '*/testdata/*'); do
 #           if grep -qE '^[[:space:]]*replace[[:space:]]' "$m"; then
 #             echo "error: $m contains a replace directive" >&2
 #             exit 1

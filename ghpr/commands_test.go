@@ -484,7 +484,7 @@ func TestCreatePRPreHooks(t *testing.T) {
 				statusIdx = i
 			}
 		}
-		if !(hook1Idx < hook2Idx && hook2Idx < statusIdx) {
+		if hook1Idx >= hook2Idx || hook2Idx >= statusIdx {
 			t.Errorf("unexpected call order: hook1=%d hook2=%d status=%d", hook1Idx, hook2Idx, statusIdx)
 		}
 		run.assertNoUnexpected()
@@ -613,9 +613,16 @@ func TestCreatePRPreHooks(t *testing.T) {
 		if err := os.WriteFile(goModPath, []byte("module example.com/app\n\nreplace example.com/dep => ../dep\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		var stderr bytes.Buffer
+		app.Stderr = &stderr
 		err = app.runPreHooks(t.Context(), "feature", "chore: tidy")
-		if err == nil || !strings.Contains(err.Error(), "replace in ./go.mod") {
-			t.Errorf("got error %v, want error mentioning replace in ./go.mod", err)
+		if err == nil || !strings.Contains(err.Error(), "pre-hook check-replace failed") {
+			t.Errorf("got error %v, want the failing hook named", err)
+		}
+		// Why it failed is what the script wrote to standard error, which is
+		// passed through to the user as it is written.
+		if !strings.Contains(stderr.String(), "replace in ./go.mod") {
+			t.Errorf("got stderr %q, want the script's reason for failing", stderr.String())
 		}
 	})
 }
@@ -1684,5 +1691,62 @@ func TestListAndRewriteMultipleNotesRealRepo(t *testing.T) {
 	}
 	if got := gitRun("log", "-1", "--format=%B", "HEAD~2"); got != "first (#1)\n\nnote one" {
 		t.Errorf("HEAD~2 message = %q", got)
+	}
+}
+
+// TestPreHookOutput covers what a hook shows the user: everything it writes, on
+// standard output and standard error alike, whether it succeeds or not, and,
+// when it fails, an error that names it without repeating its script.
+func TestPreHookOutput(t *testing.T) {
+	dir := t.TempDir()
+	r := dirRunner{dir: dir}
+	if _, err := r.RunEnv(t.Context(), nil, nil, "git", "init", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Git: NewGit(r), GH: NewGH(r), Base: "main",
+		Stdout: &stdout, Stderr: &stderr, HookRunner: execRunner{},
+	}
+
+	// A hook that succeeds is not silent about what it said on stderr, which
+	// is where tools such as go mod tidy write their warnings.
+	app.PreHooks = []PreHookConfig{{Command: "echo to-stdout; echo to-stderr >&2"}}
+	if err := app.runPreHooks(t.Context(), "feature", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "to-stdout\n" {
+		t.Errorf("got stdout %q", got)
+	}
+	if got := stderr.String(); got != "to-stderr\n" {
+		t.Errorf("got stderr %q, want what the hook wrote to it", got)
+	}
+
+	// A hook with no name is named by its position, once, and its script is
+	// not repeated in the error.
+	const script = "for m in a b; do\n  echo checking $m\ndone\nexit 1"
+	app.PreHooks = []PreHookConfig{{Command: "true"}, {Command: script}}
+	err := app.runPreHooks(t.Context(), "feature", "t")
+	if err == nil {
+		t.Fatal("expected the second hook to fail")
+	}
+	if got, want := err.Error(), "pre-hook #2 failed: exit status 1"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	// A directory that is not there is reported as such, against the hook.
+	app.PreHooks = []PreHookConfig{{Name: "in-pkg", Command: "true", Dir: "nosuch"}}
+	err = app.runPreHooks(t.Context(), "feature", "t")
+	if err == nil || !strings.Contains(err.Error(), "pre-hook in-pkg failed: its directory") ||
+		!strings.Contains(err.Error(), "no such file or directory") {
+		t.Errorf("got %v, want the hook's missing directory reported", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "afile"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.PreHooks = []PreHookConfig{{Name: "in-file", Command: "true", Dir: "afile"}}
+	err = app.runPreHooks(t.Context(), "feature", "t")
+	if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Errorf("got %v, want a file given as the directory reported", err)
 	}
 }

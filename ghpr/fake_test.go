@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -71,14 +72,25 @@ func (f *fakeRunner) expectPrefix(cmd, out string, err error) *fakeRunner {
 }
 
 func (f *fakeRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-	return f.RunDirEnv(ctx, "", nil, stdin, name, args...)
+	return f.run(ctx, "", nil, stdin, name, args...)
 }
 
 func (f *fakeRunner) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
-	return f.RunDirEnv(ctx, "", env, stdin, name, args...)
+	return f.run(ctx, "", env, stdin, name, args...)
 }
 
-func (f *fakeRunner) RunDirEnv(_ context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+// RunHook records a pre-hook as the command line "sh -c <script>", so that it
+// is scripted and checked like any other command, and writes its scripted
+// output to stdout, as a hook's output is written as it is produced.
+func (f *fakeRunner) RunHook(ctx context.Context, dir string, env []string, stdout, _ io.Writer, script string) error {
+	out, err := f.run(ctx, dir, env, nil, "sh", "-c", script)
+	if len(out) > 0 {
+		_, _ = stdout.Write(out)
+	}
+	return err
+}
+
+func (f *fakeRunner) run(_ context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := commandLine(name, args)
 	f.mu.Lock()
 	defer f.mu.Unlock()

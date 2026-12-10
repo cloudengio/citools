@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -28,8 +29,13 @@ type envRunner interface {
 	RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error)
 }
 
-type dirEnvRunner interface {
-	RunDirEnv(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error)
+// HookRunner runs a create-pr pre-hook: the shell script, in dir, with env
+// added to the environment, and its output written to stdout and stderr as it
+// is produced. Unlike Runner's, the output is not captured: a hook is a script
+// that the user wrote and is watching, rather than a command whose output is
+// ghpr's to interpret, and the directory is not optional.
+type HookRunner interface {
+	RunHook(ctx context.Context, dir string, env []string, stdout, stderr io.Writer, script string) error
 }
 
 func runWithEnv(ctx context.Context, r Runner, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
@@ -41,29 +47,35 @@ func runWithEnv(ctx context.Context, r Runner, env []string, stdin []byte, name 
 	return r.Run(ctx, stdin, name, args...)
 }
 
-func runWithDirEnv(ctx context.Context, r Runner, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
-	if dr, ok := r.(dirEnvRunner); ok {
-		return dr.RunDirEnv(ctx, dir, env, stdin, name, args...)
-	}
-	return runWithEnv(ctx, r, env, stdin, name, args...)
-}
-
 // execRunner runs commands with os/exec.
 type execRunner struct{}
 
 func (e execRunner) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
-	return e.RunDirEnv(ctx, "", nil, stdin, name, args...)
+	return e.RunEnv(ctx, nil, stdin, name, args...)
 }
 
-func (e execRunner) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
-	return e.RunDirEnv(ctx, "", env, stdin, name, args...)
-}
-
-func (execRunner) RunDirEnv(ctx context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	if dir != "" {
-		cmd.Dir = dir
+// RunHook runs script with sh in dir, which has to be a directory: one that
+// is not is reported as such, rather than as the error of a command that could
+// not be started.
+func (execRunner) RunHook(ctx context.Context, dir string, env []string, stdout, stderr io.Writer, script string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("its directory: %w", err)
 	}
+	if !info.IsDir() {
+		return fmt.Errorf("its directory %v is not a directory", dir)
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// The script's own output, on stderr, says why it failed, so the error is
+	// only the exit status: repeating the script here would say nothing more.
+	return cmd.Run()
+}
+
+func (execRunner) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
@@ -137,7 +149,7 @@ func (d dryRunner) RunEnv(_ context.Context, _ []string, _ []byte, name string, 
 	return nil, nil
 }
 
-func (d dryRunner) RunDirEnv(_ context.Context, _ string, _ []string, _ []byte, name string, args ...string) ([]byte, error) {
-	d.announce(commandLine(name, args))
-	return nil, nil
+func (d dryRunner) RunHook(_ context.Context, _ string, _ []string, _, _ io.Writer, script string) error {
+	d.announce(commandLine("sh", []string{"-c", script}))
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -29,8 +30,10 @@ type App struct {
 	ShowSummaryCommand bool
 	SkipPreHooks       bool
 	PreHooks           []PreHookConfig
-	HookRunner         Runner
-	Log                func(string, ...any)
+	HookRunner         HookRunner
+	// Stderr is where a pre-hook's standard error goes; nil is os.Stderr.
+	Stderr io.Writer
+	Log    func(string, ...any)
 
 	// reader buffers Stdin across confirmations. It has to be kept: a
 	// reader made per question buffers what it did not use and discards it,
@@ -152,9 +155,13 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 	if err != nil {
 		return err
 	}
-	runner := a.HookRunner
-	if runner == nil {
-		runner = execRunner{}
+	var runner HookRunner = execRunner{}
+	if a.HookRunner != nil {
+		runner = a.HookRunner
+	}
+	stderr := a.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
 	}
 	env := []string{
 		"GHPR_BASE=" + a.Base,
@@ -165,7 +172,7 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 	for i, h := range a.PreHooks {
 		name := h.Name
 		if name == "" {
-			name = fmt.Sprintf("pre-hook %d", i+1)
+			name = fmt.Sprintf("#%d", i+1)
 		}
 		dir := toplevel
 		if h.Dir != "" {
@@ -178,11 +185,11 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 		if a.Log != nil {
 			a.Log("running pre-hook %s", name)
 		}
-		out, err := runWithDirEnv(ctx, runner, dir, env, nil, "sh", "-c", h.Command)
-		if len(out) > 0 && !a.DryRun {
-			a.printf("%s", out)
-		}
-		if err != nil {
+		// The hook's output goes straight to the terminal as it is produced,
+		// standard error included: a hook is watched, and what it says on
+		// standard error, such as the warnings of go mod tidy, is as much for
+		// the user as what it says on standard output.
+		if err := runner.RunHook(ctx, dir, env, a.Stdout, stderr, h.Command); err != nil {
 			return fmt.Errorf("pre-hook %s failed: %w", name, err)
 		}
 	}
