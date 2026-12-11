@@ -10,12 +10,17 @@ import (
 	"time"
 )
 
-// PreHookConfig configures a shell command to run before create-pr commits
-// changes or creates a pull request.
+// PreHookConfig configures a command to run before create-pr commits
+// changes or creates a pull request. Hooks are run with GHPR_BASE,
+// GHPR_BRANCH, GHPR_TITLE, GHPR_REPO_ROOT, GHPR_GOWORK_DIR and GHPR_GOWORK
+// in their environment; these, and other environment variables, are also
+// expanded in dir and, for non-shell hooks, in command and args.
 type PreHookConfig struct {
-	Name    string `yaml:"name,omitempty" doc:"optional name for the pre-hook used in log and error messages"`
-	Command string `yaml:"command" doc:"shell command to execute (via sh -c) in the repository root"`
-	Dir     string `yaml:"dir,omitempty" doc:"working directory for the command, relative to the repository root (or absolute); defaults to the repository root"`
+	Name    string   `yaml:"name,omitempty" doc:"optional name for the pre-hook used in log and error messages"`
+	Command string   `yaml:"command" doc:"executable, or shell script if shell is true, to run; GHPR_* variables are expanded in an executable name and its args"`
+	Args    []string `yaml:"args,omitempty" doc:"arguments for command (disallowed when shell is true)"`
+	Shell   bool     `yaml:"shell,omitempty" doc:"run command via sh -c"`
+	Dir     string   `yaml:"dir,omitempty" doc:"working directory for the command, relative to the repository root (or absolute); supports $GHPR_REPO_ROOT, $GHPR_GOWORK_DIR and $GHPR_GOWORK; referring to an empty variable, e.g. GHPR_GOWORK_DIR with no go.work, is an error"`
 }
 
 // CreatePRConfig holds configuration specific to the create-pr command.
@@ -53,11 +58,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	for i, h := range c.CreatePR.PreHooks {
+		label := fmt.Sprintf("create_pr.pre_hooks[%d]", i)
+		if h.Name != "" {
+			label += fmt.Sprintf(" (%s)", h.Name)
+		}
 		if strings.TrimSpace(h.Command) == "" {
-			if h.Name != "" {
-				return fmt.Errorf("create_pr.pre_hooks[%d] (%s): command must not be empty", i, h.Name)
-			}
-			return fmt.Errorf("create_pr.pre_hooks[%d]: command must not be empty", i)
+			return fmt.Errorf("%s: command must not be empty", label)
+		}
+		if h.Shell && len(h.Args) > 0 {
+			return fmt.Errorf("%s: args cannot be used when shell is true", label)
 		}
 	}
 	if c.PRDashboard.PollInterval < 0 {

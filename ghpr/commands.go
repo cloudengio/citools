@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"cloudeng.io/cmdutil/cmdrunner"
 )
 
 // App holds what the commands do their work with. Everything that touches
@@ -31,7 +34,9 @@ type App struct {
 	SkipPreHooks       bool
 	IgnoreUntracked    bool
 	PreHooks           []PreHookConfig
-	HookRunner         HookRunner
+	HookExecutor       cmdrunner.Executor
+	// GoEnv returns the value of a go env variable; nil runs go env.
+	GoEnv func(ctx context.Context, key string) (string, error)
 	// Stderr is where a pre-hook's standard error goes; nil is os.Stderr.
 	Stderr io.Writer
 	Log    func(string, ...any)
@@ -156,31 +161,40 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 	if err != nil {
 		return err
 	}
-	var runner HookRunner = execRunner{}
-	if a.HookRunner != nil {
-		runner = a.HookRunner
+	executor := a.HookExecutor
+	if executor == nil {
+		executor = cmdrunner.NewOSExecutor()
 	}
 	stderr := a.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	env := []string{
-		"GHPR_BASE=" + a.Base,
-		"GHPR_BRANCH=" + branch,
-		"GHPR_TITLE=" + title,
-		"GHPR_TOPLEVEL=" + toplevel,
+	gowork := a.goWork(ctx)
+	goworkDir := ""
+	if gowork != "" {
+		goworkDir = filepath.Dir(gowork)
 	}
+	vars := hookVars{
+		{"GHPR_BASE", a.Base},
+		{"GHPR_BRANCH", branch},
+		{"GHPR_TITLE", title},
+		{"GHPR_REPO_ROOT", toplevel},
+		{"GHPR_GOWORK_DIR", goworkDir},
+		{"GHPR_GOWORK", gowork},
+	}
+	env := vars.env()
 	for i, h := range a.PreHooks {
 		name := h.Name
 		if name == "" {
 			name = fmt.Sprintf("#%d", i+1)
 		}
-		dir := toplevel
-		if h.Dir != "" {
-			if filepath.IsAbs(h.Dir) {
-				dir = h.Dir
-			} else {
-				dir = filepath.Join(toplevel, h.Dir)
+		spec, err := vars.spec(h, toplevel)
+		if err != nil {
+			return fmt.Errorf("pre-hook %s: %w", name, err)
+		}
+		if !a.DryRun {
+			if err := checkHookDir(spec.Dir); err != nil {
+				return fmt.Errorf("pre-hook %s failed: %w", name, err)
 			}
 		}
 		if a.Log != nil {
@@ -190,11 +204,125 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 		// standard error included: a hook is watched, and what it says on
 		// standard error, such as the warnings of go mod tidy, is as much for
 		// the user as what it says on standard output.
-		if err := runner.RunHook(ctx, dir, env, a.Stdout, stderr, h.Command); err != nil {
+		spec.Env, spec.Stdout, spec.Stderr = env, a.Stdout, stderr
+		if _, err := executor.Exec(ctx, spec); err != nil {
+			// The user has just seen the hook's output, so an exit status
+			// says all that is needed.
+			if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+				err = ee
+			}
 			return fmt.Errorf("pre-hook %s failed: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// goWork returns the go.work file that go itself would use from the current
+// directory, or "" if there is none, go is not installed or GOWORK=off.
+func (a *App) goWork(ctx context.Context) string {
+	goEnv := a.GoEnv
+	if goEnv == nil {
+		goEnv = defaultGoEnv
+	}
+	v, err := goEnv(ctx, "GOWORK")
+	if err != nil {
+		if a.Log != nil {
+			a.Log("go env GOWORK: %v", err)
+		}
+		return ""
+	}
+	if v = strings.TrimSpace(v); v == "off" {
+		return ""
+	}
+	return v
+}
+
+func defaultGoEnv(ctx context.Context, key string) (string, error) {
+	if _, err := exec.LookPath("go"); err != nil {
+		return "", nil
+	}
+	out, err := exec.CommandContext(ctx, "go", "env", key).Output()
+	return string(out), err
+}
+
+func checkHookDir(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("its directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("its directory %v is not a directory", dir)
+	}
+	return nil
+}
+
+// hookVars are the variables made available to pre-hooks, in the order in
+// which they are added to their environment.
+type hookVars []struct{ key, value string }
+
+func (hv hookVars) env() []string {
+	env := make([]string, 0, len(hv))
+	for _, v := range hv {
+		env = append(env, v.key+"="+v.value)
+	}
+	return env
+}
+
+// expand expands $VAR and ${VAR} in s, with "$$" for a literal "$". A hook
+// variable that is empty, such as GHPR_GOWORK_DIR with no go.work, is an
+// error rather than silently changing the meaning of a path or argument.
+func (hv hookVars) expand(s string) (string, error) {
+	var empty []string
+	out := os.Expand(s, func(k string) string {
+		if k == "$" {
+			return "$"
+		}
+		for _, v := range hv {
+			if v.key == k {
+				if v.value == "" {
+					empty = append(empty, k)
+				}
+				return v.value
+			}
+		}
+		return os.Getenv(k)
+	})
+	if len(empty) > 0 {
+		return "", fmt.Errorf("%q uses empty variable(s): %v", s, strings.Join(empty, ", "))
+	}
+	return out, nil
+}
+
+// spec returns the Spec for h with its dir, and for a non-shell hook its
+// command and args, expanded. A shell hook's script is left to the shell,
+// which sees the same variables in its environment.
+func (hv hookVars) spec(h PreHookConfig, toplevel string) (cmdrunner.Spec, error) {
+	spec := cmdrunner.Spec{Name: h.Command, Dir: toplevel, Shell: h.Shell}
+	if h.Dir != "" {
+		dir, err := hv.expand(h.Dir)
+		if err != nil {
+			return spec, err
+		}
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(toplevel, dir)
+		}
+		spec.Dir = dir
+	}
+	if h.Shell {
+		return spec, nil
+	}
+	name, err := hv.expand(h.Command)
+	if err != nil {
+		return spec, err
+	}
+	spec.Name = name
+	spec.Args = make([]string, len(h.Args))
+	for i, arg := range h.Args {
+		if spec.Args[i], err = hv.expand(arg); err != nil {
+			return spec, err
+		}
+	}
+	return spec, nil
 }
 
 // commitUncommitted stages and commits any uncommitted changes to tracked

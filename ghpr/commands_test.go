@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"cloudeng.io/cmdutil/cmdrunner"
 	"cloudeng.io/cmdutil/subcmd"
 )
 
@@ -434,21 +435,25 @@ func TestCreatePRCommitUncommittedRealRepo(t *testing.T) {
 
 func TestCreatePRPreHooks(t *testing.T) {
 	t.Run("runs hooks in order before commit and passes env", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "pkg"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		run := newFakeRunner(t)
 		onFeatureBranch(run).
 			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
-			expect("git rev-parse --show-toplevel", "/repo\n", nil).
-			expect("sh -c first-cmd", "hook1 output\n", nil).
+			expect("git rev-parse --show-toplevel", root+"\n", nil).
+			expect("first-cmd --flag", "hook1 output\n", nil).
 			expect("sh -c second-cmd", "", nil).
 			expect("git status --short --untracked-files=no", "", nil)
 		readyToSummarize(run, "summary").
 			expectPrefix("gh pr create", "https://github.com/o/r/pull/9\n", nil)
 
 		app, out := testApp(t, run, "y\n")
-		app.HookRunner = run
+		app.HookExecutor = run
 		app.PreHooks = []PreHookConfig{
-			{Name: "first", Command: "first-cmd"},
-			{Name: "second", Command: "second-cmd", Dir: "pkg"},
+			{Name: "first", Command: "first-cmd", Args: []string{"--flag"}},
+			{Name: "second", Command: "second-cmd", Shell: true, Dir: "pkg"},
 		}
 		if err := app.CreatePR(t.Context(), "feat: hooks", false, true); err != nil {
 			t.Fatalf("CreatePR: %v", err)
@@ -461,24 +466,26 @@ func TestCreatePRPreHooks(t *testing.T) {
 		var hook1Idx, hook2Idx, statusIdx int
 		for i, c := range run.calls {
 			switch c.cmd {
-			case "sh -c first-cmd":
+			case "first-cmd --flag":
 				hook1Idx = i
-				if c.dir != "/repo" {
-					t.Errorf("hook1 dir = %q, want /repo", c.dir)
+				if c.dir != root {
+					t.Errorf("hook1 dir = %q, want %q", c.dir, root)
 				}
 				wantEnv := []string{
 					"GHPR_BASE=main",
 					"GHPR_BRANCH=my-feature",
 					"GHPR_TITLE=feat: hooks",
-					"GHPR_TOPLEVEL=/repo",
+					"GHPR_REPO_ROOT=" + root,
+					"GHPR_GOWORK_DIR=",
+					"GHPR_GOWORK=",
 				}
 				if !slices.Equal(c.env, wantEnv) {
 					t.Errorf("hook1 env = %v, want %v", c.env, wantEnv)
 				}
 			case "sh -c second-cmd":
 				hook2Idx = i
-				if c.dir != filepath.Join("/repo", "pkg") {
-					t.Errorf("hook2 dir = %q, want %q", c.dir, filepath.Join("/repo", "pkg"))
+				if c.dir != filepath.Join(root, "pkg") {
+					t.Errorf("hook2 dir = %q, want %q", c.dir, filepath.Join(root, "pkg"))
 				}
 			case "git status --short --untracked-files=no":
 				statusIdx = i
@@ -494,11 +501,11 @@ func TestCreatePRPreHooks(t *testing.T) {
 		run := newFakeRunner(t)
 		onFeatureBranch(run).
 			expect(viewCmd("my-feature"), "", errors.New(noPRErr)).
-			expect("git rev-parse --show-toplevel", "/repo\n", nil).
-			expect("sh -c fail-cmd", "replace found\n", errors.New("exit status 1"))
+			expect("git rev-parse --show-toplevel", t.TempDir()+"\n", nil).
+			expect("fail-cmd", "replace found\n", errors.New("exit status 1"))
 
 		app, out := testApp(t, run, "y\n")
-		app.HookRunner = run
+		app.HookExecutor = run
 		app.PreHooks = []PreHookConfig{
 			{Name: "check-replace", Command: "fail-cmd"},
 			{Name: "never-reached", Command: "echo nope"},
@@ -524,7 +531,7 @@ func TestCreatePRPreHooks(t *testing.T) {
 			expectPrefix("gh pr create", "https://github.com/o/r/pull/10\n", nil)
 
 		app, _ := testApp(t, run, "y\n")
-		app.HookRunner = run
+		app.HookExecutor = run
 		app.SkipPreHooks = true
 		app.PreHooks = []PreHookConfig{{Name: "skipped", Command: "should-not-run"}}
 		if err := app.CreatePR(t.Context(), "feat: skip", false, true); err != nil {
@@ -550,8 +557,8 @@ func TestCreatePRPreHooks(t *testing.T) {
 		app.DryRun = true
 		app.Git = app.Git.DryRun(announce)
 		app.GH = app.GH.DryRun(announce)
-		app.HookRunner = dryRunner{announce: announce}
-		app.PreHooks = []PreHookConfig{{Name: "check", Command: "exit 1"}}
+		app.HookExecutor = cmdrunner.NewDryRunExecutor(func(spec cmdrunner.Spec) { announce(spec.CommandLine()) })
+		app.PreHooks = []PreHookConfig{{Name: "check", Command: "exit 1", Shell: true}}
 		if err := app.CreatePR(t.Context(), "feat: dry", false, true); err != nil {
 			t.Fatalf("CreatePR: %v", err)
 		}
@@ -588,14 +595,15 @@ func TestCreatePRPreHooks(t *testing.T) {
 		checkReplaceCmd := `for m in $(find . -name go.mod); do if grep -qE '^[[:space:]]*replace[[:space:]]' "$m"; then echo "replace in $m" >&2; exit 1; fi; done`
 
 		app := &App{
-			Git:        NewGit(r),
-			GH:         NewGH(r),
-			Base:       "main",
-			Stdout:     &bytes.Buffer{},
-			HookRunner: execRunner{},
+			Git:          NewGit(r),
+			GH:           NewGH(r),
+			Base:         "main",
+			Stdout:       &bytes.Buffer{},
+			HookExecutor: cmdrunner.NewOSExecutor(),
+			GoEnv:        noGoEnv,
 			PreHooks: []PreHookConfig{
-				{Name: "check-replace", Command: checkReplaceCmd},
-				{Name: "touch-gomod", Command: `printf "\n// tidied\n" >> go.mod`},
+				{Name: "check-replace", Command: checkReplaceCmd, Shell: true},
+				{Name: "touch-gomod", Command: `printf "\n// tidied\n" >> go.mod`, Shell: true},
 			},
 		}
 		if err := app.runPreHooks(t.Context(), "feature", "chore: tidy"); err != nil {
@@ -1709,12 +1717,13 @@ func TestPreHookOutput(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := &App{
 		Git: NewGit(r), GH: NewGH(r), Base: "main",
-		Stdout: &stdout, Stderr: &stderr, HookRunner: execRunner{},
+		Stdout: &stdout, Stderr: &stderr,
+		HookExecutor: cmdrunner.NewOSExecutor(), GoEnv: noGoEnv,
 	}
 
 	// A hook that succeeds is not silent about what it said on stderr, which
 	// is where tools such as go mod tidy write their warnings.
-	app.PreHooks = []PreHookConfig{{Command: "echo to-stdout; echo to-stderr >&2"}}
+	app.PreHooks = []PreHookConfig{{Command: "echo to-stdout; echo to-stderr >&2", Shell: true}}
 	if err := app.runPreHooks(t.Context(), "feature", "t"); err != nil {
 		t.Fatal(err)
 	}
@@ -1728,7 +1737,7 @@ func TestPreHookOutput(t *testing.T) {
 	// A hook with no name is named by its position, once, and its script is
 	// not repeated in the error.
 	const script = "for m in a b; do\n  echo checking $m\ndone\nexit 1"
-	app.PreHooks = []PreHookConfig{{Command: "true"}, {Command: script}}
+	app.PreHooks = []PreHookConfig{{Command: "true"}, {Command: script, Shell: true}}
 	err := app.runPreHooks(t.Context(), "feature", "t")
 	if err == nil {
 		t.Fatal("expected the second hook to fail")
@@ -1751,6 +1760,97 @@ func TestPreHookOutput(t *testing.T) {
 	err = app.runPreHooks(t.Context(), "feature", "t")
 	if err == nil || !strings.Contains(err.Error(), "is not a directory") {
 		t.Errorf("got %v, want a file given as the directory reported", err)
+	}
+}
+
+func TestPreHookVars(t *testing.T) {
+	root := t.TempDir()
+	goworkDir := filepath.Join(root, "ws")
+	goworkFile := filepath.Join(goworkDir, "go.work")
+	if err := os.Mkdir(goworkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	run := newFakeRunner(t).
+		expect("git rev-parse --show-toplevel", root+"\n", nil).
+		expect("echo-dir", "", nil).
+		expect("go vet "+goworkFile+" $HOME", "", nil).
+		expect(`sh -c "echo $GHPR_GOWORK"`, "", nil)
+
+	app, _ := testApp(t, run, "")
+	app.HookExecutor = run
+	app.GoEnv = func(_ context.Context, key string) (string, error) {
+		if key != "GOWORK" {
+			t.Errorf("go env %v, want GOWORK", key)
+		}
+		return goworkFile + "\n", nil
+	}
+	app.PreHooks = []PreHookConfig{
+		{Name: "in-gowork", Command: "echo-dir", Dir: "${GHPR_GOWORK_DIR}"},
+		{Name: "args", Command: "go", Args: []string{"vet", "$GHPR_GOWORK", "$$HOME"}, Dir: "$GHPR_REPO_ROOT/ws"},
+		{Name: "shell", Command: "echo $GHPR_GOWORK", Shell: true},
+	}
+	if err := app.runPreHooks(t.Context(), "feature", "t"); err != nil {
+		t.Fatalf("runPreHooks: %v", err)
+	}
+	for i, want := range []string{goworkDir, goworkDir, root} {
+		if got := run.calls[i+1].dir; got != want {
+			t.Errorf("hook %d dir = %q, want %q", i+1, got, want)
+		}
+	}
+	wantEnv := []string{
+		"GHPR_BASE=main",
+		"GHPR_BRANCH=feature",
+		"GHPR_TITLE=t",
+		"GHPR_REPO_ROOT=" + root,
+		"GHPR_GOWORK_DIR=" + goworkDir,
+		"GHPR_GOWORK=" + goworkFile,
+	}
+	if !slices.Equal(run.calls[1].env, wantEnv) {
+		t.Errorf("hook1 env = %v, want %v", run.calls[1].env, wantEnv)
+	}
+	run.assertNoUnexpected()
+
+	// With no go.work in use, a hook that refers to it fails before running
+	// rather than running in, or being given, a different path.
+	for _, goEnv := range []string{"off\n", ""} {
+		run := newFakeRunner(t).expect("git rev-parse --show-toplevel", root+"\n", nil)
+		app, _ := testApp(t, run, "")
+		app.HookExecutor = run
+		app.GoEnv = func(context.Context, string) (string, error) { return goEnv, nil }
+		for _, h := range []PreHookConfig{
+			{Name: "dir", Command: "true", Dir: "$GHPR_GOWORK_DIR/sub"},
+			{Name: "args", Command: "go", Args: []string{"-C", "${GHPR_GOWORK_DIR}"}},
+		} {
+			app.PreHooks = []PreHookConfig{h}
+			err := app.runPreHooks(t.Context(), "feature", "t")
+			if err == nil || !strings.Contains(err.Error(), "pre-hook "+h.Name+": ") ||
+				!strings.Contains(err.Error(), "uses empty variable(s): GHPR_GOWORK_DIR") {
+				t.Errorf("GOWORK %q, hook %v: got %v, want an empty variable error", goEnv, h.Name, err)
+			}
+		}
+		if len(run.calls) != 2 {
+			t.Errorf("unexpected calls: %v", run.calls)
+		}
+	}
+}
+
+func TestDefaultGoEnv(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go is not installed")
+	}
+	goworkFile := filepath.Join(t.TempDir(), "go.work")
+	if err := os.WriteFile(goworkFile, []byte("go 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	t.Setenv("GOWORK", goworkFile)
+	if got := app.goWork(t.Context()); got != goworkFile {
+		t.Errorf("GOWORK=%v: got %q", goworkFile, got)
+	}
+	t.Setenv("GOWORK", "off")
+	if got := app.goWork(t.Context()); got != "" {
+		t.Errorf("GOWORK=off: got %q, want \"\"", got)
 	}
 }
 

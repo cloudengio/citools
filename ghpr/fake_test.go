@@ -8,10 +8,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"testing"
+
+	"cloudeng.io/cmdutil/cmdrunner"
 )
 
 // fakeCall is one command a fakeRunner was asked to run.
@@ -79,15 +80,21 @@ func (f *fakeRunner) RunEnv(ctx context.Context, env []string, stdin []byte, nam
 	return f.run(ctx, "", env, stdin, name, args...)
 }
 
-// RunHook records a pre-hook as the command line "sh -c <script>", so that it
-// is scripted and checked like any other command, and writes its scripted
-// output to stdout, as a hook's output is written as it is produced.
-func (f *fakeRunner) RunHook(ctx context.Context, dir string, env []string, stdout, _ io.Writer, script string) error {
-	out, err := f.run(ctx, dir, env, nil, "sh", "-c", script)
-	if len(out) > 0 {
-		_, _ = stdout.Write(out)
+// Exec implements cmdrunner.Executor for pre-hooks, recording the command
+// line, "sh -c <script>" for a shell hook, so it is scripted and checked like
+// any other command.
+func (f *fakeRunner) Exec(ctx context.Context, spec cmdrunner.Spec) (cmdrunner.Result, error) {
+	var out []byte
+	var err error
+	if spec.Shell {
+		out, err = f.run(ctx, spec.Dir, spec.Env, spec.Stdin, "sh", "-c", spec.Name)
+	} else {
+		out, err = f.run(ctx, spec.Dir, spec.Env, spec.Stdin, spec.Name, spec.Args...)
 	}
-	return err
+	if len(out) > 0 && spec.Stdout != nil {
+		_, _ = spec.Stdout.Write(out)
+	}
+	return cmdrunner.Result{Spec: spec, Stdout: out, Err: err}, err
 }
 
 func (f *fakeRunner) run(_ context.Context, dir string, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
@@ -182,6 +189,10 @@ func (f *fakeRunner) assertNoUnexpected() {
 }
 
 // testApp returns an App wired to run, with its output captured.
+// noGoEnv reports that no go.work is in use, so that tests do not depend on
+// the go.work of the directory they are run in.
+func noGoEnv(context.Context, string) (string, error) { return "", nil }
+
 func testApp(tb testing.TB, run Runner, answer string) (*App, *bytes.Buffer) {
 	tb.Helper()
 	out := &bytes.Buffer{}
@@ -200,6 +211,7 @@ func testApp(tb testing.TB, run Runner, answer string) (*App, *bytes.Buffer) {
 		},
 		Stdout: out,
 		Stdin:  strings.NewReader(answer),
+		GoEnv:  noGoEnv,
 	}, out
 }
 
