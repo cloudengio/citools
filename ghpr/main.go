@@ -67,9 +67,10 @@ commands:
     args:
       - "[<rev>] - revision or range to inspect; defaults to HEAD"
   - name: summarize-commit
-    summary: create a summary for an existing git revision and optionally append it to that commit's message
+    summary: create a summary for the diff between two git revisions and optionally append it to the target commit's message
     args:
-      - "[<rev>] - revision to summarize; defaults to HEAD"
+      - "<from> - base git revision for the diff"
+      - "<to> - target git commit to summarize (and rewrite when --rewrite is set)"
   - name: pr-dashboard
     summary: serve a web UI showing active pull requests across configured repositories
   - name: completions
@@ -144,9 +145,15 @@ type PostNoteFlags struct {
 	BranchDeleteFlags
 }
 
+// RewriteFlags are flags shared by commands that rewrite git history.
+type RewriteFlags struct {
+	IgnoreUntracked bool `subcmd:"ignore-untracked,false,ignore untracked files when checking if the working tree is clean"`
+}
+
 // WriteNotesFlags are the flags for write-notes-as-commits.
 type WriteNotesFlags struct {
 	Push bool `subcmd:"push,false,push the rewritten branch to origin with --force-with-lease"`
+	RewriteFlags
 }
 
 // ListCommitsWithNotesFlags are the flags for list-commits-with-notes.
@@ -162,6 +169,7 @@ type UpdateFlags struct {
 type SummarizeCommitFlags struct {
 	Rewrite bool `subcmd:"rewrite,false,rewrite the commit (and any descendants up to HEAD) to append the generated description to its message"`
 	Push    bool `subcmd:"push,false,push the rewritten branch to origin with --force-with-lease; requires --rewrite"`
+	RewriteFlags
 	DiffScopeFlags
 	SummaryCommandFlags
 }
@@ -330,7 +338,9 @@ func writeNotesAsCommits(ctx context.Context, flags any, args []string) error {
 		return fmt.Errorf("write-notes-as-commits takes the target revision as its only argument")
 	}
 	wf := flags.(*WriteNotesFlags)
-	return newApp(ctx).WriteNotesAsCommits(ctx, args[0], wf.Push)
+	app := newApp(ctx)
+	app.IgnoreUntracked = wf.IgnoreUntracked
+	return app.WriteNotesAsCommits(ctx, args[0], wf.Push)
 }
 
 func listCommitsWithNotes(ctx context.Context, _ any, args []string) error {
@@ -345,20 +355,17 @@ func listCommitsWithNotes(ctx context.Context, _ any, args []string) error {
 }
 
 func summarizeCommit(ctx context.Context, flags any, args []string) error {
-	if len(args) > 1 {
-		return fmt.Errorf("summarize-commit takes at most one git revision")
-	}
-	rev := ""
-	if len(args) == 1 {
-		rev = args[0]
+	if len(args) != 2 {
+		return fmt.Errorf("summarize-commit takes two git revisions: <from> <to>")
 	}
 	sf := flags.(*SummarizeCommitFlags)
 	app := newApp(ctx)
+	app.IgnoreUntracked = sf.IgnoreUntracked
 	app.Summarizer.diffFromToplevel = sf.CwdToGitToplevel
 	if sf.ShowSummaryCommand || sf.ShowCommand {
 		app.ShowSummaryCommand = true
 	}
-	return app.SummarizeCommit(ctx, rev, sf.Rewrite, sf.Push)
+	return app.SummarizeCommit(ctx, args[0], args[1], sf.Rewrite, sf.Push)
 }
 
 func prDashboard(ctx context.Context, flags any, args []string) error {

@@ -102,7 +102,12 @@
     .fail { background: var(--fail-bg); color: var(--fail-fg); }
     .pend { background: var(--pend-bg); color: var(--pend-fg); }
     .neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
-    .checks-detail { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+    .checks-detail { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.78rem; color: var(--muted); margin-top: 6px; }
+    .check-link {
+      display: inline-block; padding: 1px 7px; border-radius: 999px;
+      text-decoration: none; font-weight: 500;
+    }
+    .check-link:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -169,6 +174,15 @@
         return `<span class="badge pend">Checks pending${n ? ' (' + n + ')' : ''}</span>`;
       }
       return '<span class="badge neutral">No checks</span>';
+    }
+
+    function renderCheck(c, cls) {
+      const label = esc(c && c.name ? c.name : c);
+      const href = safeURL(c && c.url);
+      if (href) {
+        return `<a class="check-link ${cls}" href="${esc(href)}">${label}</a>`;
+      }
+      return `<span class="check-link ${cls}">${label}</span>`;
     }
 
     function reviewBadge(pr) {
@@ -239,13 +253,13 @@
         const rows = prs.map(pr => {
           const details = [];
           if (pr.failed_checks && pr.failed_checks.length) {
-            details.push('Failed: ' + pr.failed_checks.map(esc).join(', '));
+            details.push('<span>Failed:</span>' + pr.failed_checks.map(c => renderCheck(c, 'fail')).join(''));
           }
           if (pr.pending_checks && pr.pending_checks.length) {
-            details.push('Pending: ' + pr.pending_checks.map(esc).join(', '));
+            details.push('<span>Pending:</span>' + pr.pending_checks.map(c => renderCheck(c, 'pend')).join(''));
           }
           if (pr.checks_truncated) {
-            details.push('first 50 checks only');
+            details.push('<span>(first 50 checks only)</span>');
           }
           return `<div class="pr-row">
             <div class="pr-main">
@@ -253,7 +267,7 @@
               <div class="pr-sub">
                 <code>${esc(pr.head_ref_name)}</code> · ${esc(pr.author || 'unknown')} · created ${relTime(pr.created_at)}
               </div>
-              ${details.length ? `<div class="checks-detail">${details.join(' · ')}</div>` : ''}
+              ${details.length ? `<div class="checks-detail">${details.join('')}</div>` : ''}
             </div>
             <div class="badges">
               ${pr.is_draft ? '<span class="badge neutral">Draft</span>' : ''}

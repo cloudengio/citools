@@ -68,8 +68,8 @@ func TestGitHubAPIClientFetchOpenPRs(t *testing.T) {
 													"contexts": {
 														"pageInfo": {"hasNextPage": true},
 														"nodes": [
-															{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
-															{"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": ""}
+															{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/cloudengio/citools/actions/runs/1/job/10"},
+															{"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": "", "detailsUrl": "https://github.com/cloudengio/citools/actions/runs/1/job/11"}
 														]
 													}
 												}
@@ -117,6 +117,12 @@ func TestGitHubAPIClientFetchOpenPRs(t *testing.T) {
 	}
 	if pr.ChecksState != "FAILURE" || len(pr.FailedChecks) != 1 || len(pr.PendingChecks) != 1 {
 		t.Errorf("unexpected checks: state=%s failed=%v pending=%v", pr.ChecksState, pr.FailedChecks, pr.PendingChecks)
+	}
+	if pr.FailedChecks[0].Name != "test (failure)" || pr.FailedChecks[0].URL != "https://github.com/cloudengio/citools/actions/runs/1/job/10" {
+		t.Errorf("unexpected failed check detail: %+v", pr.FailedChecks[0])
+	}
+	if pr.PendingChecks[0].Name != "lint (in_progress)" || pr.PendingChecks[0].URL != "https://github.com/cloudengio/citools/actions/runs/1/job/11" {
+		t.Errorf("unexpected pending check detail: %+v", pr.PendingChecks[0])
 	}
 	if !pr.ChecksTruncated {
 		t.Errorf("expected ChecksTruncated")

@@ -29,6 +29,7 @@ type App struct {
 	DryRun             bool
 	ShowSummaryCommand bool
 	SkipPreHooks       bool
+	IgnoreUntracked    bool
 	PreHooks           []PreHookConfig
 	HookRunner         HookRunner
 	// Stderr is where a pre-hook's standard error goes; nil is os.Stderr.
@@ -565,34 +566,28 @@ func (a *App) deleteMergedBranch(ctx context.Context, branch, mergeSHA string, a
 	return nil
 }
 
-// SummarizeCommit generates a summary for the specified git revision (defaulting
-// to HEAD). When rewrite is true, it rewrites the commit (and any descendants up
+// SummarizeCommit generates a summary for the diff between fromRev and toRev.
+// When rewrite is true, it rewrites the commit at toRev (and any descendants up
 // to HEAD) to append the summary to its existing body, replacing any summary a
 // previous run added, and optionally force-pushes the branch to origin.
-func (a *App) SummarizeCommit(ctx context.Context, rev string, rewrite, push bool) error {
+func (a *App) SummarizeCommit(ctx context.Context, fromRev, toRev string, rewrite, push bool) error {
 	if push && !rewrite {
 		return fmt.Errorf("--push requires --rewrite")
 	}
-	if rev == "" {
-		rev = "HEAD"
+	if fromRev == "" || toRev == "" {
+		return fmt.Errorf("both <from> and <to> revisions are required")
 	}
-	targetSHA, err := a.Git.RevParse(ctx, rev+"^{commit}")
+	fromSHA, err := a.Git.RevParse(ctx, fromRev)
 	if err != nil {
 		return err
 	}
-	targetCommit, err := a.Git.ReadCommit(ctx, targetSHA)
+	targetSHA, err := a.Git.RevParse(ctx, toRev+"^{commit}")
 	if err != nil {
-		return err
-	}
-	var from string
-	if len(targetCommit.Parents) > 0 {
-		from = targetCommit.Parents[0]
-	} else if from, err = a.Git.EmptyTree(ctx); err != nil {
 		return err
 	}
 
 	if a.ShowSummaryCommand {
-		cmd, err := a.Summarizer.CommandRange(ctx, from, targetSHA)
+		cmd, err := a.Summarizer.CommandRange(ctx, fromSHA, targetSHA)
 		if err != nil {
 			return err
 		}
@@ -601,14 +596,19 @@ func (a *App) SummarizeCommit(ctx context.Context, rev string, rewrite, push boo
 	}
 
 	var branch, headSHA string
+	var targetCommit *Commit
 	if rewrite {
-		branch, headSHA, err = a.prepareCommitRewrite(ctx, "summarize-commit", rev, targetSHA)
+		branch, headSHA, err = a.prepareCommitRewrite(ctx, "summarize-commit", toRev, targetSHA)
+		if err != nil {
+			return err
+		}
+		targetCommit, err = a.Git.ReadCommit(ctx, targetSHA)
 		if err != nil {
 			return err
 		}
 	}
 
-	summary, err := a.Summarizer.SummarizeRange(ctx, from, targetSHA)
+	summary, cached, err := a.loadOrGenerateSummary(ctx, fromSHA, targetSHA, !rewrite)
 	if err != nil {
 		return err
 	}
@@ -618,7 +618,49 @@ func (a *App) SummarizeCommit(ctx context.Context, rev string, rewrite, push boo
 	}
 
 	newMsg := withSummary(targetCommit.Message, summary)
-	return a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+	applied, err := a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+	if err != nil {
+		return err
+	}
+	if applied && !a.DryRun && cached != "" {
+		_ = os.Remove(cached)
+	}
+	return nil
+}
+
+func (a *App) summaryCachePath(ctx context.Context, fromSHA, targetSHA string) string {
+	gitDir, err := a.Git.GitDir(ctx)
+	if err != nil || gitDir == "" {
+		return ""
+	}
+	return filepath.Join(gitDir, "ghpr", "summaries", fromSHA+".."+targetSHA+".md")
+}
+
+func (a *App) loadOrGenerateSummary(ctx context.Context, fromSHA, targetSHA string, save bool) (summary, cachePath string, err error) {
+	cachePath = a.summaryCachePath(ctx, fromSHA, targetSHA)
+	if cachePath != "" {
+		if data, readErr := os.ReadFile(cachePath); readErr == nil {
+			if s := strings.TrimSpace(string(data)); s != "" {
+				if a.Log != nil {
+					a.Log("reusing cached summary from %s", cachePath)
+				}
+				return s, cachePath, nil
+			}
+		}
+	}
+	summary, err = a.Summarizer.SummarizeRange(ctx, fromSHA, targetSHA)
+	if err != nil {
+		return "", cachePath, err
+	}
+	if save && !a.DryRun && cachePath != "" {
+		if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+			return "", cachePath, fmt.Errorf("cannot create summary cache directory: %w", err)
+		}
+		if err := os.WriteFile(cachePath, []byte(summary+"\n"), 0o600); err != nil {
+			return "", cachePath, fmt.Errorf("cannot write cached summary: %w", err)
+		}
+	}
+	return summary, cachePath, nil
 }
 
 // WriteNotesAsCommits rewrites the commit at rev to replace its commit body
@@ -630,15 +672,16 @@ func (a *App) WriteNotesAsCommits(ctx context.Context, rev string, push bool) er
 	if err != nil {
 		return err
 	}
-	return a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+	_, err = a.applyCommitRewrite(ctx, branch, targetSHA, headSHA, targetCommit, newMsg, push)
+	return err
 }
 
-func (a *App) applyCommitRewrite(ctx context.Context, branch, targetSHA, headSHA string, targetCommit *Commit, newMsg string, push bool) error {
+func (a *App) applyCommitRewrite(ctx context.Context, branch, targetSHA, headSHA string, targetCommit *Commit, newMsg string, push bool) (bool, error) {
 	commits := []string{targetSHA}
 	if targetSHA != headSHA {
 		descendants, err := a.Git.RevList(ctx, targetSHA+"..HEAD")
 		if err != nil {
-			return err
+			return false, err
 		}
 		commits = append(commits, descendants...)
 	}
@@ -650,25 +693,25 @@ func (a *App) applyCommitRewrite(ctx context.Context, branch, targetSHA, headSHA
 	}
 	ok, err := a.confirm(action + ". proceed?")
 	if err != nil || !ok {
-		return err
+		return false, err
 	}
 
 	newHead, err := a.rewriteCommits(ctx, commits, targetCommit, newMsg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := a.Git.ResetKeep(ctx, newHead); err != nil {
-		return fmt.Errorf("rewrote commit chain to %s, but failed to update %v: %w", shortSHA(newHead), branch, err)
+		return false, fmt.Errorf("rewrote commit chain to %s, but failed to update %v: %w", shortSHA(newHead), branch, err)
 	}
 	a.printf("updated %v to %s (previous tip was %s; undo with: git reset --hard %s)\n",
 		branch, shortSHA(newHead), shortSHA(headSHA), headSHA)
 	if push {
 		if err := a.Git.PushForceWithLease(ctx, branch); err != nil {
-			return fmt.Errorf("updated local %v to %s, but push failed: %w", branch, shortSHA(newHead), err)
+			return false, fmt.Errorf("updated local %v to %s, but push failed: %w", branch, shortSHA(newHead), err)
 		}
 		a.printf("pushed %v to origin with --force-with-lease\n", branch)
 	}
-	return nil
+	return true, nil
 }
 
 func (a *App) checkRewriteBranchAndTree(ctx context.Context, cmdName string) (string, error) {
@@ -679,7 +722,12 @@ func (a *App) checkRewriteBranchAndTree(ctx context.Context, cmdName string) (st
 	if branch == "HEAD" {
 		return "", fmt.Errorf("%s requires a checked-out branch, not a detached HEAD", cmdName)
 	}
-	dirty, err := a.Git.WorkingTreeDirty(ctx)
+	var dirty bool
+	if a.IgnoreUntracked {
+		dirty, err = a.Git.WorkingTreeDirtyIgnoringUntracked(ctx)
+	} else {
+		dirty, err = a.Git.WorkingTreeDirty(ctx)
+	}
 	if err != nil {
 		return "", err
 	}

@@ -53,9 +53,9 @@ type DashboardPR struct {
 	Author         string    `json:"author"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
-	ChecksState    string    `json:"checks_state"`
-	PendingChecks  []string  `json:"pending_checks,omitempty"`
-	FailedChecks   []string  `json:"failed_checks,omitempty"`
+	ChecksState    string        `json:"checks_state"`
+	PendingChecks  []CheckDetail `json:"pending_checks,omitempty"`
+	FailedChecks   []CheckDetail `json:"failed_checks,omitempty"`
 	// ChecksTruncated is set when only the first page of checks was read.
 	ChecksTruncated bool `json:"checks_truncated,omitempty"`
 }
@@ -172,10 +172,12 @@ query($owner: String!, $name: String!) {
                       name
                       status
                       conclusion
+                      detailsUrl
                     }
                     ... on StatusContext {
                       context
                       state
+                      targetUrl
                     }
                   }
                 }
@@ -299,13 +301,13 @@ func (c *GitHubAPIClient) FetchOpenPRs(ctx context.Context, owner, repo string) 
 			author = n.Author.Login
 		}
 		checksState := ""
-		var pending, failed []string
+		var pending, failed []CheckDetail
 		checksTruncated := false
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
 			rollup := n.Commits.Nodes[0].Commit.StatusCheckRollup
 			checksState = rollup.State
 			prChecks := &PR{StatusCheckRollup: rollup.Contexts.Nodes}
-			pending, failed = prChecks.PendingOrFailedChecks()
+			pending, failed = prChecks.PendingOrFailedCheckDetails()
 			checksTruncated = rollup.Contexts.PageInfo.HasNextPage
 		}
 		prs = append(prs, DashboardPR{
