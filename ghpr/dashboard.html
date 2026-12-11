@@ -108,6 +108,8 @@
       text-decoration: none; font-weight: 500;
     }
     .check-link:hover { text-decoration: underline; }
+    .meta-link { color: var(--link); text-decoration: none; font-size: 0.9rem; }
+    .meta-link:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -115,6 +117,7 @@
     <header>
       <h1>Active Pull Requests</h1>
       <div class="meta">
+        <a href="#" id="toggle-repos-link" class="meta-link" hidden></a>
         <span id="status-text">Loading…</span>
         <button id="refresh-btn" type="button">Refresh</button>
         <button id="exit-btn" type="button">Exit</button>
@@ -127,8 +130,17 @@
     const reposEl = document.getElementById('repos');
     const summaryEl = document.getElementById('summary');
     const statusText = document.getElementById('status-text');
+    const toggleReposLink = document.getElementById('toggle-repos-link');
     const refreshBtn = document.getElementById('refresh-btn');
     const exitBtn = document.getElementById('exit-btn');
+    let showAllRepos = false;
+    let lastData = null;
+
+    toggleReposLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      showAllRepos = !showAllRepos;
+      if (lastData) render(lastData);
+    });
 
     // esc escapes s for use in element content and quoted attributes.
     function esc(s) {
@@ -195,6 +207,7 @@
     }
 
     function render(data) {
+      lastData = data;
       const repos = data.repos || [];
       let total = 0, passing = 0, failing = 0, pending = 0, drafts = 0;
       for (const r of repos) {
@@ -219,8 +232,17 @@
         ? `Updated ${relTime(data.last_updated)} (poll every ${data.poll_interval_seconds}s)`
         : 'Waiting for first poll…';
 
+      if (repos.length > 0) {
+        toggleReposLink.hidden = false;
+        toggleReposLink.textContent = showAllRepos
+          ? `Active only`
+          : `All repos (${repos.length})`;
+      } else {
+        toggleReposLink.hidden = true;
+      }
+
       const visibleRepos = repos
-        .filter(r => r.error || (r.pull_requests && r.pull_requests.length > 0))
+        .filter(r => showAllRepos || r.error || (r.pull_requests && r.pull_requests.length > 0))
         .map(r => {
           const prs = (r.pull_requests || []).slice().sort((a, b) => {
             const ta = new Date(a.created_at || a.updated_at || 0).getTime();
@@ -249,6 +271,9 @@
         </div>`;
         if (r.error) {
           return `<section class="repo-card">${header}<div class="repo-error">${esc(r.error)}</div></section>`;
+        }
+        if (prs.length === 0) {
+          return `<section class="repo-card">${header}<div class="empty">No active pull requests.</div></section>`;
         }
         const rows = prs.map(pr => {
           const details = [];
