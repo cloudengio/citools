@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PR Dashboard — ghpr</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fa;
+      --card: #ffffff;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #656d76;
+      --link: #0969da;
+      --pass-bg: #dafbe1;
+      --pass-fg: #116329;
+      --fail-bg: #ffebe9;
+      --fail-fg: #cf222e;
+      --pend-bg: #fff8c5;
+      --pend-fg: #9a6700;
+      --neutral-bg: #eaeef2;
+      --neutral-fg: #57606a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --card: #161b22;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --link: #58a6ff;
+        --pass-bg: #132e1e;
+        --pass-fg: #3fb950;
+        --fail-bg: #3b181b;
+        --fail-fg: #f85149;
+        --pend-bg: #342608;
+        --pend-fg: #d29922;
+        --neutral-bg: #21262d;
+        --neutral-fg: #8b949e;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .meta { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 0.9rem; }
+    button {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer;
+    }
+    button:hover { border-color: var(--link); }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .summary {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px;
+    }
+    .stat {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 14px; font-size: 0.9rem;
+    }
+    .stat strong { font-size: 1.05rem; margin-right: 4px; }
+    .repo-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      margin-bottom: 16px; overflow: hidden;
+    }
+    .repo-header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 16px; border-bottom: 1px solid var(--border); font-weight: 600;
+    }
+    .repo-header a { color: var(--text); text-decoration: none; }
+    .repo-header a:hover { color: var(--link); text-decoration: underline; }
+    .repo-error {
+      padding: 12px 16px; background: var(--fail-bg); color: var(--fail-fg); font-size: 0.9rem;
+    }
+    .empty { padding: 14px 16px; color: var(--muted); font-size: 0.9rem; }
+    .pr-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border);
+    }
+    .pr-row:last-child { border-bottom: none; }
+    .pr-main { min-width: 260px; flex: 1; }
+    .pr-title { font-weight: 600; color: var(--link); text-decoration: none; }
+    .pr-title:hover { text-decoration: underline; }
+    .pr-sub { font-size: 0.82rem; color: var(--muted); margin-top: 2px; }
+    .pr-sub code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 0.78rem; font-weight: 500;
+    }
+    .pass { background: var(--pass-bg); color: var(--pass-fg); }
+    .fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .pend { background: var(--pend-bg); color: var(--pend-fg); }
+    .neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
+    .checks-detail { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.78rem; color: var(--muted); margin-top: 6px; }
+    .check-link {
+      display: inline-block; padding: 1px 7px; border-radius: 999px;
+      text-decoration: none; font-weight: 500;
+    }
+    .check-link:hover { text-decoration: underline; }
+    .meta-link { color: var(--link); text-decoration: none; font-size: 0.9rem; }
+    .meta-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Active Pull Requests</h1>
+      <div class="meta">
+        <a href="#" id="toggle-repos-link" class="meta-link" hidden></a>
+        <span id="status-text">Loading…</span>
+        <button id="refresh-btn" type="button">Refresh</button>
+        <button id="exit-btn" type="button">Exit</button>
+      </div>
+    </header>
+    <div id="summary" class="summary"></div>
+    <main id="repos"></main>
+  </div>
+  <script>
+    const reposEl = document.getElementById('repos');
+    const summaryEl = document.getElementById('summary');
+    const statusText = document.getElementById('status-text');
+    const toggleReposLink = document.getElementById('toggle-repos-link');
+    const refreshBtn = document.getElementById('refresh-btn');
+    const exitBtn = document.getElementById('exit-btn');
+    let showAllRepos = false;
+    let lastData = null;
+
+    toggleReposLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      showAllRepos = !showAllRepos;
+      if (lastData) render(lastData);
+    });
+
+    // esc escapes s for use in element content and quoted attributes.
+    function esc(s) {
+      return (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      })[c]);
+    }
+
+    // safeURL returns u if it is an https URL and '#' otherwise.
+    function safeURL(u) {
+      try {
+        return new URL(u).protocol === 'https:' ? u : '#';
+      } catch (_) {
+        return '#';
+      }
+    }
+
+    // post POSTs to path with the header the server requires of the page.
+    function post(path) {
+      return fetch(path, { method: 'POST', headers: { 'X-Ghpr': '1' } });
+    }
+
+    function relTime(iso) {
+      if (!iso) return '';
+      const secs = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+      if (secs < 60) return secs + 's ago';
+      const mins = Math.floor(secs / 60);
+      if (mins < 60) return mins + 'm ago';
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return hrs + 'h ago';
+      return Math.floor(hrs / 24) + 'd ago';
+    }
+
+    function checkBadge(pr) {
+      const st = (pr.checks_state || '').toUpperCase();
+      if (st === 'SUCCESS') return '<span class="badge pass">Checks passing</span>';
+      if (st === 'FAILURE' || st === 'ERROR') {
+        const n = (pr.failed_checks || []).length;
+        return `<span class="badge fail">Checks failing${n ? ' (' + n + ')' : ''}</span>`;
+      }
+      if (st === 'PENDING' || st === 'EXPECTED') {
+        const n = (pr.pending_checks || []).length;
+        return `<span class="badge pend">Checks pending${n ? ' (' + n + ')' : ''}</span>`;
+      }
+      return '<span class="badge neutral">No checks</span>';
+    }
+
+    function renderCheck(c, cls) {
+      const label = esc(c && c.name ? c.name : c);
+      const href = safeURL(c && c.url);
+      if (href) {
+        return `<a class="check-link ${cls}" href="${esc(href)}">${label}</a>`;
+      }
+      return `<span class="check-link ${cls}">${label}</span>`;
+    }
+
+    function reviewBadge(pr) {
+      switch (pr.review_decision) {
+        case 'APPROVED': return '<span class="badge pass">Approved</span>';
+        case 'CHANGES_REQUESTED': return '<span class="badge fail">Changes requested</span>';
+        case 'REVIEW_REQUIRED': return '<span class="badge pend">Review required</span>';
+        default: return '';
+      }
+    }
+
+    function render(data) {
+      lastData = data;
+      const repos = data.repos || [];
+      let total = 0, passing = 0, failing = 0, pending = 0, drafts = 0;
+      for (const r of repos) {
+        for (const pr of (r.pull_requests || [])) {
+          total++;
+          if (pr.is_draft) drafts++;
+          const st = (pr.checks_state || '').toUpperCase();
+          if (st === 'SUCCESS') passing++;
+          else if (st === 'FAILURE' || st === 'ERROR') failing++;
+          else if (st === 'PENDING' || st === 'EXPECTED') pending++;
+        }
+      }
+      summaryEl.innerHTML = [
+        `<div class="stat"><strong>${total}</strong>open</div>`,
+        `<div class="stat"><strong>${passing}</strong>passing</div>`,
+        `<div class="stat"><strong>${failing}</strong>failing</div>`,
+        `<div class="stat"><strong>${pending}</strong>pending</div>`,
+        `<div class="stat"><strong>${drafts}</strong>draft</div>`,
+      ].join('');
+
+      statusText.textContent = data.last_updated
+        ? `Updated ${relTime(data.last_updated)} (poll every ${data.poll_interval_seconds}s)`
+        : 'Waiting for first poll…';
+
+      if (repos.length > 0) {
+        toggleReposLink.hidden = false;
+        toggleReposLink.textContent = showAllRepos
+          ? `Active only`
+          : `All repos (${repos.length})`;
+      } else {
+        toggleReposLink.hidden = true;
+      }
+
+      const visibleRepos = repos
+        .filter(r => showAllRepos || r.error || (r.pull_requests && r.pull_requests.length > 0))
+        .map(r => {
+          const prs = (r.pull_requests || []).slice().sort((a, b) => {
+            const ta = new Date(a.created_at || a.updated_at || 0).getTime();
+            const tb = new Date(b.created_at || b.updated_at || 0).getTime();
+            return tb - ta;
+          });
+          const newest = prs.length ? new Date(prs[0].created_at || prs[0].updated_at || 0).getTime() : -1;
+          return { ...r, pull_requests: prs, _newest: newest };
+        })
+        .sort((a, b) => {
+          if (a.error && !b.error) return 1;
+          if (!a.error && b.error) return -1;
+          return b._newest - a._newest;
+        });
+
+      if (visibleRepos.length === 0) {
+        reposEl.innerHTML = '<div class="repo-card"><div class="empty">No active pull requests across configured repositories.</div></div>';
+        return;
+      }
+
+      reposEl.innerHTML = visibleRepos.map(r => {
+        const prs = r.pull_requests || [];
+        const header = `<div class="repo-header">
+          <a href="${esc(safeURL('https://github.com/' + r.repo))}">${esc(r.repo)}</a>
+          <span class="badge neutral">${prs.length}${r.truncated ? '+' : ''} open</span>
+        </div>`;
+        if (r.error) {
+          return `<section class="repo-card">${header}<div class="repo-error">${esc(r.error)}</div></section>`;
+        }
+        if (prs.length === 0) {
+          return `<section class="repo-card">${header}<div class="empty">No active pull requests.</div></section>`;
+        }
+        const rows = prs.map(pr => {
+          const details = [];
+          if (pr.failed_checks && pr.failed_checks.length) {
+            details.push('<span>Failed:</span>' + pr.failed_checks.map(c => renderCheck(c, 'fail')).join(''));
+          }
+          if (pr.pending_checks && pr.pending_checks.length) {
+            details.push('<span>Pending:</span>' + pr.pending_checks.map(c => renderCheck(c, 'pend')).join(''));
+          }
+          if (pr.checks_truncated) {
+            details.push('<span>(first 50 checks only)</span>');
+          }
+          return `<div class="pr-row">
+            <div class="pr-main">
+              <a class="pr-title" href="${esc(safeURL(pr.url))}">#${pr.number} ${esc(pr.title)}</a>
+              <div class="pr-sub">
+                <code>${esc(pr.head_ref_name)}</code> · ${esc(pr.author || 'unknown')} · created ${relTime(pr.created_at)}
+              </div>
+              ${details.length ? `<div class="checks-detail">${details.join('')}</div>` : ''}
+            </div>
+            <div class="badges">
+              ${pr.is_draft ? '<span class="badge neutral">Draft</span>' : ''}
+              ${pr.mergeable === 'CONFLICTING' ? '<span class="badge fail">Conflicts</span>' : ''}
+              ${reviewBadge(pr)}
+              ${checkBadge(pr)}
+            </div>
+          </div>`;
+        }).join('');
+        const more = r.truncated
+          ? '<div class="empty">Showing the 50 most recently updated pull requests.</div>'
+          : '';
+        return `<section class="repo-card">${header}${rows}${more}</section>`;
+      }).join('');
+    }
+
+    async function load() {
+      try {
+        const resp = await fetch('/api/prs');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        render(await resp.json());
+      } catch (err) {
+        statusText.textContent = 'Error loading PRs: ' + err.message;
+      }
+    }
+
+    refreshBtn.addEventListener('click', async () => {
+      refreshBtn.disabled = true;
+      try {
+        const resp = await post('/api/refresh');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        render(await resp.json());
+      } catch (err) {
+        statusText.textContent = 'Refresh failed: ' + err.message;
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    });
+
+    load();
+    const pollTimer = setInterval(load, 10000);
+
+    exitBtn.addEventListener('click', async () => {
+      exitBtn.disabled = true;
+      refreshBtn.disabled = true;
+      clearInterval(pollTimer);
+      try {
+        await post('/api/exit');
+      } catch (_) {
+        // Server may close the connection as it shuts down.
+      }
+      statusText.textContent = 'Dashboard stopped. You may close this tab.';
+    });
+  </script>
+</body>
+</html>

@@ -25,8 +25,16 @@ type StatusCheck struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"detailsUrl"`
 	Context    string `json:"context"`
 	State      string `json:"state"`
+	TargetURL  string `json:"targetUrl"`
+}
+
+// CheckDetail describes a single non-passing status check and its optional URL.
+type CheckDetail struct {
+	Name string `json:"name"`
+	URL  string `json:"url,omitempty"`
 }
 
 // PR is the part of a GitHub pull request that ghpr uses.
@@ -59,6 +67,19 @@ func (p *PR) MergeSHA() string {
 // PendingOrFailedChecks returns human-readable descriptions of any status
 // checks in StatusCheckRollup that have not passed or been skipped.
 func (p *PR) PendingOrFailedChecks() (pending, failed []string) {
+	pendDetails, failDetails := p.PendingOrFailedCheckDetails()
+	for _, d := range pendDetails {
+		pending = append(pending, d.Name)
+	}
+	for _, d := range failDetails {
+		failed = append(failed, d.Name)
+	}
+	return pending, failed
+}
+
+// PendingOrFailedCheckDetails returns descriptions and URLs of any status
+// checks in StatusCheckRollup that have not passed or been skipped.
+func (p *PR) PendingOrFailedCheckDetails() (pending, failed []CheckDetail) {
 	for _, c := range p.StatusCheckRollup {
 		name := c.Name
 		if name == "" {
@@ -69,7 +90,10 @@ func (p *PR) PendingOrFailedChecks() (pending, failed []string) {
 		}
 		if c.TypeName == "CheckRun" || c.Status != "" {
 			if c.Status != "COMPLETED" {
-				pending = append(pending, fmt.Sprintf("%s (%s)", name, strings.ToLower(c.Status)))
+				pending = append(pending, CheckDetail{
+					Name: fmt.Sprintf("%s (%s)", name, strings.ToLower(c.Status)),
+					URL:  c.DetailsURL,
+				})
 				continue
 			}
 			switch c.Conclusion {
@@ -79,20 +103,29 @@ func (p *PR) PendingOrFailedChecks() (pending, failed []string) {
 				if reason == "" {
 					reason = "unknown"
 				}
-				failed = append(failed, fmt.Sprintf("%s (%s)", name, reason))
+				failed = append(failed, CheckDetail{
+					Name: fmt.Sprintf("%s (%s)", name, reason),
+					URL:  c.DetailsURL,
+				})
 			}
 			continue
 		}
 		switch c.State {
 		case "SUCCESS":
 		case "PENDING", "EXPECTED":
-			pending = append(pending, fmt.Sprintf("%s (%s)", name, strings.ToLower(c.State)))
+			pending = append(pending, CheckDetail{
+				Name: fmt.Sprintf("%s (%s)", name, strings.ToLower(c.State)),
+				URL:  c.TargetURL,
+			})
 		default:
 			reason := strings.ToLower(c.State)
 			if reason == "" {
 				reason = "unknown"
 			}
-			failed = append(failed, fmt.Sprintf("%s (%s)", name, reason))
+			failed = append(failed, CheckDetail{
+				Name: fmt.Sprintf("%s (%s)", name, reason),
+				URL:  c.TargetURL,
+			})
 		}
 	}
 	return pending, failed

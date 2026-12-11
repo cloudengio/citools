@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,11 +80,26 @@ func (s *Summarizer) instructions() string {
 	return defaultInstructions
 }
 
+var errEmptyDiff = errors.New("no changes")
+
 // Summarize returns a description of what ref changes relative to the base
 // branch. The diff is taken from the merge base so that it describes what the
 // branch did rather than what has happened on the base branch since.
 func (s *Summarizer) Summarize(ctx context.Context, base, ref string) (string, error) {
-	diff, err := s.diff(ctx, base, ref)
+	mergeBase, err := s.git.MergeBase(ctx, ref, base)
+	if err != nil {
+		return "", err
+	}
+	summary, err := s.SummarizeRange(ctx, mergeBase, ref)
+	if errors.Is(err, errEmptyDiff) {
+		return "", fmt.Errorf("%v makes no changes to %v", ref, base)
+	}
+	return summary, err
+}
+
+// SummarizeRange returns a description of the changes between from and to.
+func (s *Summarizer) SummarizeRange(ctx context.Context, from, to string) (string, error) {
+	diff, err := s.rangeDiff(ctx, from, to)
 	if err != nil {
 		return "", err
 	}
@@ -106,28 +122,24 @@ func (s *Summarizer) engineDescription() string {
 	return s.engine + " (" + s.model + ")"
 }
 
-// diff returns the diff to be summarized, which is the stat summary instead
-// when the diff is too large: a description derived from which files changed
-// is more use than one derived from the first part of a diff.
-func (s *Summarizer) diff(ctx context.Context, base, ref string) (string, error) {
-	mergeBase, err := s.git.MergeBase(ctx, ref, base)
-	if err != nil {
-		return "", err
-	}
+// rangeDiff returns the diff to be summarized for from..to, which is the stat
+// summary instead when the diff is too large: a description derived from which
+// files changed is more use than one derived from the first part of a diff.
+func (s *Summarizer) rangeDiff(ctx context.Context, from, to string) (string, error) {
 	dir, err := s.diffDir(ctx)
 	if err != nil {
 		return "", err
 	}
-	diff, err := s.git.Diff(ctx, dir, mergeBase, ref, excludedPaths)
+	diff, err := s.git.Diff(ctx, dir, from, to, excludedPaths)
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(diff) == "" {
-		return "", fmt.Errorf("%v makes no changes to %v", ref, base)
+		return "", fmt.Errorf("%w: %v..%v", errEmptyDiff, from, to)
 	}
 	if lines := strings.Count(diff, "\n"); s.maxDiffLines > 0 && lines > s.maxDiffLines {
 		s.log("the diff is %v lines, over the %v line limit: summarizing the stat instead", lines, s.maxDiffLines)
-		stat, err := s.git.DiffStat(ctx, dir, mergeBase, ref)
+		stat, err := s.git.DiffStat(ctx, dir, from, to)
 		if err != nil {
 			return "", err
 		}
@@ -172,7 +184,21 @@ func (s *Summarizer) command(diff string) (stdin []byte, name string, args []str
 // Command returns the command line that would be run to generate the summary
 // for ref relative to base.
 func (s *Summarizer) Command(ctx context.Context, base, ref string) (string, error) {
-	diff, err := s.diff(ctx, base, ref)
+	mergeBase, err := s.git.MergeBase(ctx, ref, base)
+	if err != nil {
+		return "", err
+	}
+	cmd, err := s.CommandRange(ctx, mergeBase, ref)
+	if errors.Is(err, errEmptyDiff) {
+		return "", fmt.Errorf("%v makes no changes to %v", ref, base)
+	}
+	return cmd, err
+}
+
+// CommandRange returns the command line that would be run to generate the
+// summary for the diff between from and to.
+func (s *Summarizer) CommandRange(ctx context.Context, from, to string) (string, error) {
+	diff, err := s.rangeDiff(ctx, from, to)
 	if err != nil {
 		return "", err
 	}

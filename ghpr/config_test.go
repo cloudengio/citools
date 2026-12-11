@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
@@ -557,4 +558,27 @@ func TestConfigPrehookCurrentDirectory(t *testing.T) {
 			t.Errorf("located %v, want [%v]", loc, path)
 		}
 	})
+}
+
+func TestPRDashboardConfigValidate(t *testing.T) {
+	valid := Config{
+		Prompt: "summarize",
+		PRDashboard: PRDashboardConfig{
+			Repos:        []string{"cloudengio/citools", "cloudengio/go.pkgs"},
+			PollInterval: 30 * time.Second,
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+
+	for _, bad := range []Config{
+		{Prompt: "summarize", PRDashboard: PRDashboardConfig{Repos: []string{"invalid-repo"}}},
+		{Prompt: "summarize", PRDashboard: PRDashboardConfig{Repos: []string{"a/b/c"}}},
+		{Prompt: "summarize", PRDashboard: PRDashboardConfig{PollInterval: -time.Second}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("expected validation error for %+v", bad.PRDashboard)
+		}
+	}
 }

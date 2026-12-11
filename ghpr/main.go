@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
@@ -65,6 +66,13 @@ commands:
     summary: list commits that have git notes, newest first, as candidates for write-notes-as-commits
     args:
       - "[<rev>] - revision or range to inspect; defaults to HEAD"
+  - name: summarize-commit
+    summary: create a summary for the diff between two git revisions and optionally append it to the target commit's message
+    args:
+      - "<from> - base git revision for the diff"
+      - "<to> - target git commit to summarize (and rewrite when --rewrite is set)"
+  - name: pr-dashboard
+    summary: serve a web UI showing active pull requests across configured repositories
   - name: completions
     summary: generate shell completion scripts (bash or zsh)
     args:
@@ -137,9 +145,15 @@ type PostNoteFlags struct {
 	BranchDeleteFlags
 }
 
+// RewriteFlags are flags shared by commands that rewrite git history.
+type RewriteFlags struct {
+	IgnoreUntracked bool `subcmd:"ignore-untracked,false,ignore untracked files when checking if the working tree is clean"`
+}
+
 // WriteNotesFlags are the flags for write-notes-as-commits.
 type WriteNotesFlags struct {
 	Push bool `subcmd:"push,false,push the rewritten branch to origin with --force-with-lease"`
+	RewriteFlags
 }
 
 // ListCommitsWithNotesFlags are the flags for list-commits-with-notes.
@@ -149,6 +163,23 @@ type ListCommitsWithNotesFlags struct{}
 type UpdateFlags struct {
 	DiffScopeFlags
 	SummaryCommandFlags
+}
+
+// SummarizeCommitFlags are the flags for summarize-commit.
+type SummarizeCommitFlags struct {
+	Rewrite bool `subcmd:"rewrite,false,rewrite the commit (and any descendants up to HEAD) to append the generated description to its message"`
+	Push    bool `subcmd:"push,false,push the rewritten branch to origin with --force-with-lease; requires --rewrite"`
+	RewriteFlags
+	DiffScopeFlags
+	SummaryCommandFlags
+}
+
+// PRDashboardFlags are the flags for pr-dashboard.
+type PRDashboardFlags struct {
+	ListenAddr   string        `subcmd:"address,,'HTTP listen address for the dashboard (overrides pr_dashboard.listen_address; default 127.0.0.1:0)'"`
+	PollInterval time.Duration `subcmd:"poll-interval,0s,'GitHub API poll interval (overrides pr_dashboard.poll_interval; default 30s)'"`
+	Repos        string        `subcmd:"repos,,'comma-separated list of owner/repo repositories (overrides pr_dashboard.repos)'"`
+	OpenBrowser  bool          `subcmd:"open-browser,true,open the dashboard URL in the default browser"`
 }
 
 // appDir is ghpr's own directory within each of the user's configuration
@@ -307,7 +338,9 @@ func writeNotesAsCommits(ctx context.Context, flags any, args []string) error {
 		return fmt.Errorf("write-notes-as-commits takes the target revision as its only argument")
 	}
 	wf := flags.(*WriteNotesFlags)
-	return newApp(ctx).WriteNotesAsCommits(ctx, args[0], wf.Push)
+	app := newApp(ctx)
+	app.IgnoreUntracked = wf.IgnoreUntracked
+	return app.WriteNotesAsCommits(ctx, args[0], wf.Push)
 }
 
 func listCommitsWithNotes(ctx context.Context, _ any, args []string) error {
@@ -319,6 +352,28 @@ func listCommitsWithNotes(ctx context.Context, _ any, args []string) error {
 		rev = args[0]
 	}
 	return newApp(ctx).ListCommitsWithNotes(ctx, rev)
+}
+
+func summarizeCommit(ctx context.Context, flags any, args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("summarize-commit takes two git revisions: <from> <to>")
+	}
+	sf := flags.(*SummarizeCommitFlags)
+	app := newApp(ctx)
+	app.IgnoreUntracked = sf.IgnoreUntracked
+	app.Summarizer.diffFromToplevel = sf.CwdToGitToplevel
+	if sf.ShowSummaryCommand || sf.ShowCommand {
+		app.ShowSummaryCommand = true
+	}
+	return app.SummarizeCommit(ctx, args[0], args[1], sf.Rewrite, sf.Push)
+}
+
+func prDashboard(ctx context.Context, flags any, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("pr-dashboard takes no positional arguments")
+	}
+	cfg, _ := cmdutil.ContextValue[Config](ctx)
+	return servePRDashboard(ctx, cfg, flags.(*PRDashboardFlags))
 }
 
 func createCLI() *subcmd.CommandSetYAML {
@@ -337,6 +392,10 @@ func createCLI() *subcmd.CommandSetYAML {
 	cmdSet.Set("write-notes-as-commits").MustSetPreHooks(configPrehook)
 	cmdSet.Set("list-commits-with-notes").MustRunner(listCommitsWithNotes, &ListCommitsWithNotesFlags{})
 	cmdSet.Set("list-commits-with-notes").MustSetPreHooks(configPrehook)
+	cmdSet.Set("summarize-commit").MustRunner(summarizeCommit, &SummarizeCommitFlags{})
+	cmdSet.Set("summarize-commit").MustSetPreHooks(configPrehook)
+	cmdSet.Set("pr-dashboard").MustRunner(prDashboard, &PRDashboardFlags{})
+	cmdSet.Set("pr-dashboard").MustSetPreHooks(configPrehook)
 	cmdSet.Set("completions").MustRunner(
 		shells.Runner(cmdSet.CommandSet, nil),
 		&shells.Flags{},

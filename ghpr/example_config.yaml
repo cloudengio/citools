@@ -36,3 +36,11 @@ prompts:
 #           fi
 #           (cd "$(dirname "$m")" && go mod tidy)
 #         done
+
+# Optional configuration for `ghpr pr-dashboard`:
+# pr_dashboard:
+#   listen_address: 127.0.0.1:8742  # default 127.0.0.1:0, a free port
+#   poll_interval: 30s
+#   repos:
+#     - cloudengio/citools
+#     - cloudengio/go.pkgs

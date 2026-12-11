@@ -70,6 +70,15 @@ func (g *Git) Toplevel(ctx context.Context) (string, error) {
 	return dir, nil
 }
 
+// GitDir returns the path to the repository's .git directory.
+func (g *Git) GitDir(ctx context.Context) (string, error) {
+	dir, err := g.output(ctx, "rev-parse", "--git-dir")
+	if err != nil {
+		return "", fmt.Errorf("cannot find the git directory: %w", err)
+	}
+	return dir, nil
+}
+
 // inDir is the "-C <dir>" that runs git in dir rather than in the directory
 // ghpr was run from, or nothing when no directory is named.
 func inDir(dir string) []string {
@@ -115,6 +124,16 @@ func (g *Git) RevParse(ctx context.Context, ref string) (string, error) {
 	sha, err := g.output(ctx, "rev-parse", ref)
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve %v: %w", ref, err)
+	}
+	return sha, nil
+}
+
+// EmptyTree returns the hash of the empty tree in the repository's object
+// format, which is the diff base for a commit with no parent.
+func (g *Git) EmptyTree(ctx context.Context) (string, error) {
+	sha, err := g.output(ctx, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return "", fmt.Errorf("cannot compute the empty tree hash: %w", err)
 	}
 	return sha, nil
 }
@@ -282,6 +301,16 @@ func (c *Commit) Subject() string {
 // changes.
 func (g *Git) WorkingTreeDirty(ctx context.Context) (bool, error) {
 	out, err := g.output(ctx, "status", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	return out != "", nil
+}
+
+// WorkingTreeDirtyIgnoringUntracked reports whether the working tree or index
+// has uncommitted changes to tracked files, ignoring untracked files.
+func (g *Git) WorkingTreeDirtyIgnoringUntracked(ctx context.Context) (bool, error) {
+	out, err := g.output(ctx, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return false, err
 	}

@@ -1393,7 +1393,9 @@ func TestWriteNotesAsCommits(t *testing.T) {
 
 func TestWriteNotesAsCommitsErrors(t *testing.T) {
 	t.Run("detached head", func(t *testing.T) {
-		run := newFakeRunner(t).expect("git rev-parse --abbrev-ref HEAD", "HEAD\n", nil)
+		run := newFakeRunner(t).
+			expect("git rev-parse abc^{commit}", "abc123\n", nil).
+			expect("git rev-parse --abbrev-ref HEAD", "HEAD\n", nil)
 		app, _ := testApp(t, run, "")
 		err := app.WriteNotesAsCommits(t.Context(), "abc", false)
 		if err == nil || !strings.Contains(err.Error(), "detached HEAD") {
@@ -1403,6 +1405,7 @@ func TestWriteNotesAsCommitsErrors(t *testing.T) {
 
 	t.Run("dirty working tree", func(t *testing.T) {
 		run := newFakeRunner(t).
+			expect("git rev-parse abc^{commit}", "abc123\n", nil).
 			expect("git rev-parse --abbrev-ref HEAD", "main\n", nil).
 			expect("git status --porcelain", " M foo.go\n", nil)
 		app, _ := testApp(t, run, "")
@@ -1748,5 +1751,149 @@ func TestPreHookOutput(t *testing.T) {
 	err = app.runPreHooks(t.Context(), "feature", "t")
 	if err == nil || !strings.Contains(err.Error(), "is not a directory") {
 		t.Errorf("got %v, want a file given as the directory reported", err)
+	}
+}
+
+func TestSummarizeCommit(t *testing.T) {
+	c1Raw := "tree tree111\nparent base000\nauthor A <a@b> 100 +0000\ncommitter C <c@d> 100 +0000\n\nfeat: original subject\n\nold body\n"
+	c2Raw := "tree tree222\nparent targetsha1\nauthor B <b@b> 200 +0000\ncommitter B <b@b> 200 +0000\n\nchore: later\n\nlater body\n"
+
+	t.Run("summary only caches and reuses description, then deletes on rewrite", func(t *testing.T) {
+		gitDir := t.TempDir()
+		run1 := newFakeRunner(t).
+			expect("git rev-parse base", "base000\n", nil).
+			expect("git rev-parse target^{commit}", "targetsha1\n", nil).
+			expect("git rev-parse --git-dir", gitDir+"\n", nil).
+			expect("git diff -U3 base000..targetsha1 -- . "+strings.Join(excludedPaths, " "), "diff --git a/f b/f\n+line\n", nil).
+			expect("claude -p --allowedTools \"\"", "## Overview\nAdded line.\n", nil)
+		app1, out1 := testApp(t, run1, "")
+		if err := app1.SummarizeCommit(t.Context(), "base", "target", false, false); err != nil {
+			t.Fatalf("SummarizeCommit 1: %v", err)
+		}
+		if !strings.Contains(out1.String(), "## Overview\nAdded line.") {
+			t.Errorf("unexpected output: %q", out1.String())
+		}
+		cacheFile := filepath.Join(gitDir, "ghpr", "summaries", "base000..targetsha1.md")
+		if _, err := os.Stat(cacheFile); err != nil {
+			t.Fatalf("expected cached summary at %s: %v", cacheFile, err)
+		}
+
+		// Second run without --rewrite reuses cached copy without invoking claude.
+		run2 := newFakeRunner(t).
+			expect("git rev-parse base", "base000\n", nil).
+			expect("git rev-parse target^{commit}", "targetsha1\n", nil).
+			expect("git rev-parse --git-dir", gitDir+"\n", nil)
+		app2, out2 := testApp(t, run2, "")
+		if err := app2.SummarizeCommit(t.Context(), "base", "target", false, false); err != nil {
+			t.Fatalf("SummarizeCommit 2: %v", err)
+		}
+		if !strings.Contains(out2.String(), "## Overview\nAdded line.") {
+			t.Errorf("unexpected cached output: %q", out2.String())
+		}
+
+		// Rewrite reuses cached copy and deletes it once applied.
+		run3 := newFakeRunner(t).
+			expect("git rev-parse base", "base000\n", nil).
+			expect("git rev-parse target^{commit}", "targetsha1\n", nil).
+			expect("git rev-parse --abbrev-ref HEAD", "main\n", nil).
+			expect("git status --porcelain", "", nil).
+			expect("git rev-parse HEAD", "targetsha1\n", nil).
+			expect("git merge-base targetsha1 HEAD", "targetsha1\n", nil).
+			expect("git cat-file commit targetsha1", c1Raw, nil).
+			expect("git rev-parse --git-dir", gitDir+"\n", nil).
+			expect("git commit-tree tree111 -p base000 -F -", "newsha1\n", nil).
+			expect("git reset --keep newsha1", "", nil)
+		app3, _ := testApp(t, run3, "y\n")
+		if err := app3.SummarizeCommit(t.Context(), "base", "target", true, false); err != nil {
+			t.Fatalf("SummarizeCommit rewrite: %v", err)
+		}
+		if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+			t.Errorf("expected cached summary to be deleted after rewrite, stat err=%v", err)
+		}
+	})
+
+	t.Run("rewrite amends target and replays descendants", func(t *testing.T) {
+		run := newFakeRunner(t).
+			expect("git rev-parse base", "base000\n", nil).
+			expect("git rev-parse target^{commit}", "targetsha1\n", nil).
+			expect("git rev-parse --abbrev-ref HEAD", "main\n", nil).
+			expect("git status --porcelain", "", nil).
+			expect("git rev-parse HEAD", "headsha2\n", nil).
+			expect("git merge-base targetsha1 HEAD", "targetsha1\n", nil).
+			expect("git cat-file commit targetsha1", c1Raw, nil).
+			expect("git rev-parse --git-dir", t.TempDir()+"\n", nil).
+			expect("git diff -U3 base000..targetsha1 -- . "+strings.Join(excludedPaths, " "), "diff --git a/f b/f\n+line\n", nil).
+			expect("claude -p --allowedTools \"\"", "## Overview\nNew summary.\n", nil).
+			expect("git rev-list --ancestry-path --reverse --topo-order targetsha1..HEAD", "headsha2\n", nil).
+			expect("git commit-tree tree111 -p base000 -F -", "newsha1\n", nil).
+			expect("git cat-file commit headsha2", c2Raw, nil).
+			expect("git commit-tree tree222 -p newsha1 -F -", "newsha2\n", nil).
+			expect("git reset --keep newsha2", "", nil)
+		app, out := testApp(t, run, "y\n")
+		if err := app.SummarizeCommit(t.Context(), "base", "target", true, false); err != nil {
+			t.Fatalf("SummarizeCommit rewrite: %v", err)
+		}
+		if !strings.Contains(out.String(), "updated main to newsha2") {
+			t.Errorf("unexpected output: %q", out.String())
+		}
+		want := "feat: original subject\n\nold body\n\n" + summaryMarker + "\n## Overview\nNew summary."
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the rewritten message does not keep the body and append the summary: %q", out.String())
+		}
+	})
+
+	t.Run("ignore untracked uses --untracked-files=no", func(t *testing.T) {
+		run := newFakeRunner(t).
+			expect("git rev-parse base", "base000\n", nil).
+			expect("git rev-parse target^{commit}", "targetsha1\n", nil).
+			expect("git rev-parse --abbrev-ref HEAD", "main\n", nil).
+			expect("git status --porcelain --untracked-files=no", "", nil).
+			expect("git rev-parse HEAD", "targetsha1\n", nil).
+			expect("git merge-base targetsha1 HEAD", "targetsha1\n", nil).
+			expect("git cat-file commit targetsha1", c1Raw, nil).
+			expect("git rev-parse --git-dir", t.TempDir()+"\n", nil).
+			expect("git diff -U3 base000..targetsha1 -- . "+strings.Join(excludedPaths, " "), "diff --git a/f b/f\n+line\n", nil).
+			expect("claude -p --allowedTools \"\"", "## Overview\nNew summary.\n", nil).
+			expect("git commit-tree tree111 -p base000 -F -", "newsha1\n", nil).
+			expect("git reset --keep newsha1", "", nil)
+		app, out := testApp(t, run, "y\n")
+		app.IgnoreUntracked = true
+		if err := app.SummarizeCommit(t.Context(), "base", "target", true, false); err != nil {
+			t.Fatalf("SummarizeCommit with IgnoreUntracked: %v", err)
+		}
+		if !strings.Contains(out.String(), "updated main to newsha1") {
+			t.Errorf("unexpected output: %q", out.String())
+		}
+	})
+
+	t.Run("push without rewrite fails", func(t *testing.T) {
+		run := newFakeRunner(t)
+		app, _ := testApp(t, run, "")
+		if err := app.SummarizeCommit(t.Context(), "HEAD~1", "HEAD", false, true); err == nil || !strings.Contains(err.Error(), "--push requires --rewrite") {
+			t.Errorf("expected --push requires --rewrite error, got: %v", err)
+		}
+	})
+
+	t.Run("missing revision fails", func(t *testing.T) {
+		run := newFakeRunner(t)
+		app, _ := testApp(t, run, "")
+		if err := app.SummarizeCommit(t.Context(), "", "HEAD", false, false); err == nil || !strings.Contains(err.Error(), "both <from> and <to>") {
+			t.Errorf("expected missing revision error, got: %v", err)
+		}
+	})
+}
+
+func TestWithSummary(t *testing.T) {
+	first := withSummary("subject\n\nhand written\n", "summary one\n")
+	want := "subject\n\nhand written\n\n" + summaryMarker + "\nsummary one\n"
+	if first != want {
+		t.Errorf("got %q, want %q", first, want)
+	}
+	// A second run replaces the first summary rather than adding another.
+	if got, want := withSummary(first, "summary two"), strings.Replace(want, "summary one", "summary two", 1); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := withSummary("subject only", "s"), "subject only\n\n"+summaryMarker+"\ns\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
