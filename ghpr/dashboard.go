@@ -43,16 +43,16 @@ const (
 
 // DashboardPR is the summary of an active pull request shown on the dashboard.
 type DashboardPR struct {
-	Number         int       `json:"number"`
-	Title          string    `json:"title"`
-	URL            string    `json:"url"`
-	IsDraft        bool      `json:"is_draft"`
-	Mergeable      string    `json:"mergeable"`
-	ReviewDecision string    `json:"review_decision"`
-	HeadRefName    string    `json:"head_ref_name"`
-	Author         string    `json:"author"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Number         int           `json:"number"`
+	Title          string        `json:"title"`
+	URL            string        `json:"url"`
+	IsDraft        bool          `json:"is_draft"`
+	Mergeable      string        `json:"mergeable"`
+	ReviewDecision string        `json:"review_decision"`
+	HeadRefName    string        `json:"head_ref_name"`
+	Author         string        `json:"author"`
+	CreatedAt      time.Time     `json:"created_at"`
+	UpdatedAt      time.Time     `json:"updated_at"`
 	ChecksState    string        `json:"checks_state"`
 	PendingChecks  []CheckDetail `json:"pending_checks,omitempty"`
 	FailedChecks   []CheckDetail `json:"failed_checks,omitempty"`

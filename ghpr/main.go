@@ -35,6 +35,7 @@ import (
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/cmdconfig"
+	"cloudeng.io/cmdutil/cmdrunner"
 	"cloudeng.io/cmdutil/subcmd"
 	"cloudeng.io/cmdutil/subcmd/shells"
 )
@@ -244,11 +245,11 @@ func newApp(ctx context.Context) *App {
 	gh.notify = func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "ghpr: "+format, args...)
 	}
-	var hookRunner HookRunner = execRunner{}
+	var hookExecutor cmdrunner.Executor = cmdrunner.NewOSExecutor()
 	if globalFlags.DryRun {
 		announce := func(cmd string) { fmt.Printf("would run: %v\n", cmd) }
 		git, gh = git.DryRun(announce), gh.DryRun(announce)
-		hookRunner = dryRunner{announce: announce}
+		hookExecutor = cmdrunner.NewDryRunExecutor(func(spec cmdrunner.Spec) { announce(spec.CommandLine()) })
 	}
 	cfg, _ := cmdutil.ContextValue[Config](ctx)
 	return &App{
@@ -271,7 +272,7 @@ func newApp(ctx context.Context) *App {
 		DryRun:             globalFlags.DryRun,
 		ShowSummaryCommand: globalFlags.ShowSummaryCommand || globalFlags.ShowCommand,
 		PreHooks:           cfg.CreatePR.PreHooks,
-		HookRunner:         hookRunner,
+		HookExecutor:       hookExecutor,
 		Log:                logf,
 	}
 }

@@ -107,6 +107,18 @@ func TestConfigValidation(t *testing.T) {
 			},
 			wantErr: "create_pr.pre_hooks[0]: command must not be empty",
 		},
+		{
+			name: "pre-hook shell with args",
+			cfg: Config{
+				Prompt: "default prompt",
+				CreatePR: CreatePRConfig{
+					PreHooks: []PreHookConfig{
+						{Name: "bad", Command: "echo hi", Args: []string{"arg"}, Shell: true},
+					},
+				},
+			},
+			wantErr: "create_pr.pre_hooks[0] (bad): args cannot be used when shell is true",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg

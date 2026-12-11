@@ -27,7 +27,11 @@ prompts:
 # uncommitted changes are committed or the pull request is created.
 # create_pr:
 #   pre_hooks:
+#     - name: go-vet
+#       command: go
+#       args: ["vet", "./..."]
 #     - name: check-go-mod-replace
+#       shell: true
 #       command: |
 #         for m in $(find . -name go.mod -not -path '*/.*' -not -path '*/testdata/*'); do
 #           if grep -qE '^[[:space:]]*replace[[:space:]]' "$m"; then
