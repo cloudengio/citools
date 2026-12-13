@@ -28,8 +28,7 @@ prompts:
 # create_pr:
 #   pre_hooks:
 #     - name: go-vet
-#       command: go
-#       args: ["vet", "./..."]
+#       command: go vet ./...
 #     - name: check-go-mod-replace
 #       shell: true
 #       command: |

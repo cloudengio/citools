@@ -163,7 +163,7 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 	}
 	executor := a.HookExecutor
 	if executor == nil {
-		executor = cmdrunner.NewOSExecutor()
+		executor = cmdrunner.NewProcessRunner()
 	}
 	stderr := a.Stderr
 	if stderr == nil {
@@ -184,11 +184,8 @@ func (a *App) runPreHooks(ctx context.Context, branch, title string) error {
 	}
 	env := vars.env()
 	for i, h := range a.PreHooks {
-		name := h.Name
-		if name == "" {
-			name = fmt.Sprintf("#%d", i+1)
-		}
-		spec, err := vars.spec(h, toplevel)
+		name := h.Label(i)
+		spec, err := h.Spec(toplevel, vars.expand)
 		if err != nil {
 			return fmt.Errorf("pre-hook %s: %w", name, err)
 		}
@@ -291,38 +288,6 @@ func (hv hookVars) expand(s string) (string, error) {
 		return "", fmt.Errorf("%q uses empty variable(s): %v", s, strings.Join(empty, ", "))
 	}
 	return out, nil
-}
-
-// spec returns the Spec for h with its dir, and for a non-shell hook its
-// command and args, expanded. A shell hook's script is left to the shell,
-// which sees the same variables in its environment.
-func (hv hookVars) spec(h PreHookConfig, toplevel string) (cmdrunner.Spec, error) {
-	spec := cmdrunner.Spec{Name: h.Command, Dir: toplevel, Shell: h.Shell}
-	if h.Dir != "" {
-		dir, err := hv.expand(h.Dir)
-		if err != nil {
-			return spec, err
-		}
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(toplevel, dir)
-		}
-		spec.Dir = dir
-	}
-	if h.Shell {
-		return spec, nil
-	}
-	name, err := hv.expand(h.Command)
-	if err != nil {
-		return spec, err
-	}
-	spec.Name = name
-	spec.Args = make([]string, len(h.Args))
-	for i, arg := range h.Args {
-		if spec.Args[i], err = hv.expand(arg); err != nil {
-			return spec, err
-		}
-	}
-	return spec, nil
 }
 
 // commitUncommitted stages and commits any uncommitted changes to tracked
