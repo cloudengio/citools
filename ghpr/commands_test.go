@@ -452,7 +452,7 @@ func TestCreatePRPreHooks(t *testing.T) {
 		app, out := testApp(t, run, "y\n")
 		app.HookExecutor = run
 		app.PreHooks = []PreHookConfig{
-			{Name: "first", Command: "first-cmd", Args: []string{"--flag"}},
+			{Name: "first", Command: "first-cmd --flag"},
 			{Name: "second", Command: "second-cmd", Shell: true, Dir: "pkg"},
 		}
 		if err := app.CreatePR(t.Context(), "feat: hooks", false, true); err != nil {
@@ -599,7 +599,7 @@ func TestCreatePRPreHooks(t *testing.T) {
 			GH:           NewGH(r),
 			Base:         "main",
 			Stdout:       &bytes.Buffer{},
-			HookExecutor: cmdrunner.NewOSExecutor(),
+			HookExecutor: cmdrunner.NewProcessRunner(),
 			GoEnv:        noGoEnv,
 			PreHooks: []PreHookConfig{
 				{Name: "check-replace", Command: checkReplaceCmd, Shell: true},
@@ -1718,7 +1718,7 @@ func TestPreHookOutput(t *testing.T) {
 	app := &App{
 		Git: NewGit(r), GH: NewGH(r), Base: "main",
 		Stdout: &stdout, Stderr: &stderr,
-		HookExecutor: cmdrunner.NewOSExecutor(), GoEnv: noGoEnv,
+		HookExecutor: cmdrunner.NewProcessRunner(), GoEnv: noGoEnv,
 	}
 
 	// A hook that succeeds is not silent about what it said on stderr, which

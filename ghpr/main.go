@@ -245,7 +245,7 @@ func newApp(ctx context.Context) *App {
 	gh.notify = func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "ghpr: "+format, args...)
 	}
-	var hookExecutor cmdrunner.Executor = cmdrunner.NewOSExecutor()
+	var hookExecutor cmdrunner.Executor = cmdrunner.NewProcessRunner()
 	if globalFlags.DryRun {
 		announce := func(cmd string) { fmt.Printf("would run: %v\n", cmd) }
 		git, gh = git.DryRun(announce), gh.DryRun(announce)
