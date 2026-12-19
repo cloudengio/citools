@@ -329,6 +329,7 @@ func runInDirs(ctx context.Context, concurrent bool, dirs []string, action strin
 			if err := g.Wait(); err != nil {
 				return err
 			}
+			continue
 		}
 		var errs errors.M
 		for _, dir := range dirs {
