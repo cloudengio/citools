@@ -105,13 +105,13 @@ commands:
     commands:
       - name: create
         summary: |
-          create a new JWT signing key pair, if a <filename>
-          is specified the private key is written to <filename> in json format
-          and the public key to <filename>.pub.json. If filename is - for stdout
-          then the public key is written to <keyuser>-<keyid>.pub.json:
+          create a new JWT signing key pair (ML-DSA-44 by default). The private
+          key is written to <filename> in json format and the public key to
+          <filename>.pub.json. If filename is - the private key is written to
+          stdout, which must be piped, eg. to cloudeng-keychain write <item> -.
         args:
-          - <filename> (the private key file, or - for stdou)
-      - name: issue
+          - <filename> (the private key file, or - for stdout)
+      - name: issuer
         summary: serve a JWT authentication cookie to trusted clients via a random URL
 `
 
@@ -178,8 +178,8 @@ func createCLI() *subcmd.CommandSetYAML {
 
 	jwtCmd := JWTCommand{}
 	cmdSet.Set("jwt", "create").MustRunner(jwtCmd.Create, &JWTCreateFlags{})
-	cmdSet.Set("jwt", "issue").MustRunner(jwtCmd.Issuer, &JWTIssuerFlags{})
-	cmdSet.Set("jwt", "issue").MustSetPreHooks(configPrehook, withKeysPrehook)
+	cmdSet.Set("jwt", "issuer").MustRunner(jwtCmd.Issuer, &JWTIssuerFlags{})
+	cmdSet.Set("jwt", "issuer").MustSetPreHooks(configPrehook, withKeysPrehook)
 
 	return cmdSet
 }

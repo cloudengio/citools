@@ -17,6 +17,7 @@ import (
 	"cloudeng.io/logging/ctxlog"
 	macoscmdutil "cloudeng.io/macos/cmdutil"
 	macoskeychain "cloudeng.io/macos/keychain/plugin"
+	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"
 )
 
 type ICloudKeychainConfig struct {
@@ -68,17 +69,16 @@ func withKeysPrehook(ctx context.Context) (context.Context, string, subcmd.PostH
 }
 
 func loadKeychain(ctx context.Context, ims *keys.InMemoryKeyStore, cfg ICloudKeychainConfig) (context.Context, error) {
-	fs, ok := keyscmd.ReadOnlyKeychainFSFromContext(ctx)
-	if !ok {
+	if _, ok := keyscmd.ReadOnlyKeychainFSFromContext(ctx); !ok {
 		return ctx, fmt.Errorf("no read-only keychain filesystem in context")
 	}
-	for _, item := range cfg.Items {
-		if err := ims.ReadYAML(ctx, fs, item); err != nil {
-			return ctx, fmt.Errorf("error reading keychain item %q: %v", item, err)
-		}
-		if verbose() {
-			ctxlog.Info(ctx, "loaded keychain item", "item", item, "total items", ims.Len())
-		}
+	// Each item may hold a key store or a single key, eg. one written by
+	// jwt create - | cloudeng-keychain write <item> -.
+	if err := jwtcmd.LoadKeys(ctx, ims, nil, cfg.Items); err != nil {
+		return ctx, err
+	}
+	if verbose() {
+		ctxlog.Info(ctx, "loaded keychain items", "items", cfg.Items, "total keys", ims.Len())
 	}
 	if verbose() {
 		for _, key := range ims.KeySpecs() {

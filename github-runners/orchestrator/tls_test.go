@@ -10,12 +10,12 @@ import (
 	"crypto/x509"
 	"io/fs"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
 	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/webapp"
+	"cloudeng.io/webapp/webappcmd"
 )
 
 type memKeychainFS struct {
@@ -52,67 +52,17 @@ func (m *memKeychainFS) WriteFileCtx(_ context.Context, name string, data []byte
 	return nil
 }
 
-func TestTLSCertConfigValidation(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		cfg     TLSCertConfig
-		wantErr string
-	}{
-		{"empty", TLSCertConfig{}, ""},
-		{"self_signed", TLSCertConfig{SelfSigned: true}, ""},
-		{"self_signed_cache", TLSCertConfig{SelfSignedCache: "/tmp/cert.pem"}, ""},
-		{"self_signed_keychain", TLSCertConfig{SelfSignedKeychainItem: "orch-webui-tls"}, ""},
-		{"cert_without_key", TLSCertConfig{TLSCertConfig: webapp.TLSCertConfig{CertFile: "c.pem"}}, "cert_file and key_file must both be specified"},
-		{"self_signed_and_cert", TLSCertConfig{SelfSigned: true, TLSCertConfig: webapp.TLSCertConfig{CertFile: "c.pem", KeyFile: "k.pem"}}, "self_signed cannot be combined"},
-		{"cache_and_keychain", TLSCertConfig{SelfSignedCache: "/tmp/c.pem", SelfSignedKeychainItem: "item"}, "cannot both be specified"},
-	} {
-		err := validateTLSCerts("web_ui.tls_certs.", tc.cfg)
-		if tc.wantErr == "" {
-			if err != nil {
-				t.Errorf("%s: unexpected error: %v", tc.name, err)
-			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-			t.Errorf("%s: got %v, want error containing %q", tc.name, err, tc.wantErr)
-		}
-	}
-}
-
-func TestMergeTLSCertConfig(t *testing.T) {
-	merged := mergeTLSCertConfig(
-		TLSCertConfig{SelfSignedKeychainItem: "from-cfg"},
-		TLSCertFlags{
-			TLSPolicy:           webapp.TLSPolicyTransitional,
-			SelfSignedTLS:       true,
-			SelfSignedAlgorithm: webapp.SelfSignedKeyECDSAP256,
-		},
-	)
-	if merged.SelfSignedKeychainItem != "from-cfg" {
-		t.Errorf("got keychain item %q, want from-cfg", merged.SelfSignedKeychainItem)
-	}
-	if merged.TLSPolicy != webapp.TLSPolicyTransitional {
-		t.Errorf("got policy %q, want transitional", merged.TLSPolicy)
-	}
-	if !merged.SelfSigned {
-		t.Error("expected SelfSigned true")
-	}
-	if merged.SelfSignedAlgorithm != webapp.SelfSignedKeyECDSAP256 {
-		t.Errorf("got alg %q, want ecdsa-p256", merged.SelfSignedAlgorithm)
-	}
-}
-
 func TestNewServerTLSConfig(t *testing.T) {
 	ctx := context.Background()
 
 	// Unconfigured returns (nil, nil).
-	tlsCfg, err := newServerTLSConfig(ctx, TLSCertConfig{}, ICloudKeychainConfig{})
+	tlsCfg, err := newServerTLSConfig(ctx, webappcmd.ServerTLSConfig{}, ICloudKeychainConfig{})
 	if err != nil || tlsCfg != nil {
 		t.Fatalf("unconfigured: got (%v, %v), want (nil, nil)", tlsCfg, err)
 	}
 
 	// Self-signed in memory defaults to ML-DSA-65.
-	tlsCfg, err = newServerTLSConfig(ctx, TLSCertConfig{SelfSigned: true}, ICloudKeychainConfig{}, "127.0.0.1")
+	tlsCfg, err = newServerTLSConfig(ctx, webappcmd.ServerTLSConfig{SelfSigned: true}, ICloudKeychainConfig{}, "127.0.0.1")
 	if err != nil {
 		t.Fatalf("self-signed in memory: %v", err)
 	}
@@ -126,7 +76,7 @@ func TestNewServerTLSConfig(t *testing.T) {
 
 	// File-based cache creates on first call and reuses on second call.
 	cacheFile := filepath.Join(t.TempDir(), "webui.pem")
-	fileCfg := TLSCertConfig{SelfSignedCache: cacheFile}
+	fileCfg := webappcmd.ServerTLSConfig{SelfSignedCache: cacheFile}
 	first, err := newServerTLSConfig(ctx, fileCfg, ICloudKeychainConfig{})
 	if err != nil {
 		t.Fatalf("file cache first: %v", err)
@@ -143,7 +93,7 @@ func TestNewServerTLSConfig(t *testing.T) {
 	// algorithm changes.
 	memFS := newMemKeychainFS()
 	kctx := keyscmd.ContextWithReadWriteKeychainFS(ctx, memFS)
-	kcCfg := TLSCertConfig{SelfSignedKeychainItem: "orch-webui-tls"}
+	kcCfg := webappcmd.ServerTLSConfig{SelfSignedKeychainItem: "orch-webui-tls"}
 	kcFirst, err := newServerTLSConfig(kctx, kcCfg, ICloudKeychainConfig{})
 	if err != nil {
 		t.Fatalf("keychain first: %v", err)
@@ -158,7 +108,7 @@ func TestNewServerTLSConfig(t *testing.T) {
 	if !bytes.Equal(kcFirst.Certificates[0].Certificate[0], kcSecond.Certificates[0].Certificate[0]) {
 		t.Error("expected keychain item to be reused on second call")
 	}
-	kcUpdatedCfg := TLSCertConfig{
+	kcUpdatedCfg := webappcmd.ServerTLSConfig{
 		SelfSignedKeychainItem: "orch-webui-tls",
 		SelfSignedAlgorithm:    webapp.SelfSignedKeyECDSAP256,
 	}

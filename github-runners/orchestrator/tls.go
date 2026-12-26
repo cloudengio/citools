@@ -5,112 +5,51 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/tls"
 
 	"cloudeng.io/cmdutil/keys/keyscmd"
-	"cloudeng.io/file"
-	"cloudeng.io/file/localfs"
-	"cloudeng.io/webapp"
+	"cloudeng.io/webapp/webappcmd"
 )
 
-// TLSCertFlags are the CLI flags for configuring TLS certificates and policy,
-// defaulting tls-policy to strict.
-type TLSCertFlags struct {
-	CertFile               string                        `subcmd:"tls-cert,,tls certificate file"`
-	KeyFile                string                        `subcmd:"tls-key,,tls private key file"`
-	TLSPolicy              webapp.TLSPolicy              `subcmd:"tls-policy,strict,'tls policy, one of transitional or strict, strict requires post-quantum or P-384 key exchange'"`
-	SelfSignedTLS          bool                          `subcmd:"tls-self-signed,false,serve HTTPS using a self-signed certificate"`
-	SelfSignedKeychainItem string                        `subcmd:"tls-self-signed-keychain-item,,macOS keychain item name to cache the self-signed certificate"`
-	SelfSignedAlgorithm    webapp.SelfSignedKeyAlgorithm `subcmd:"tls-self-signed-algorithm,,'key algorithm for self-signed TLS certificates (ecdsa-p256, ecdsa-p384, ed25519, rsa-2048, rsa-4096, mldsa44, mldsa65, mldsa87; defaults to mldsa65)'"`
+// tlsOrganization is the organization of the orchestrator's self-signed
+// certificates.
+const tlsOrganization = "github-runner-orchestrator"
+
+// withTLSKeychain returns ctx with a read/write keychain filesystem for
+// caching the self-signed certificate in the keychain item named by cfg,
+// unless there is no such item or ctx already has one, as it does when the
+// keys pre-hook has run for a configuration that names the item. This covers
+// an item named only by the --tls-self-signed-keychain-item flag.
+func withTLSKeychain(ctx context.Context, cfg webappcmd.ServerTLSConfig, kc ICloudKeychainConfig) (context.Context, error) {
+	if cfg.SelfSignedKeychainItem == "" {
+		return ctx, nil
+	}
+	if fs, ok := keyscmd.ReadWriteKeychainFSFromContext(ctx); ok && fs != nil {
+		return ctx, nil
+	}
+	fs, err := newSelfSignedKeychainFS(kc)
+	if err != nil {
+		return ctx, err
+	}
+	return keyscmd.ContextWithReadWriteKeychainFS(ctx, fs), nil
 }
 
-// mergeTLSCertConfig returns cfg with non-empty fields from flags applied.
-// Because TLSCertFlags defaults TLSPolicy to strict, transitional in flags
-// overrides cfg and strict/empty in flags fills an unset policy in cfg.
-func mergeTLSCertConfig(cfg TLSCertConfig, flags TLSCertFlags) TLSCertConfig {
-	if flags.CertFile != "" {
-		cfg.CertFile = flags.CertFile
-	}
-	if flags.KeyFile != "" {
-		cfg.KeyFile = flags.KeyFile
-	}
-	if flags.TLSPolicy == webapp.TLSPolicyTransitional || cfg.TLSPolicy == "" {
-		cfg.TLSPolicy = flags.TLSPolicy
-	}
-	if flags.SelfSignedTLS {
-		cfg.SelfSigned = true
-	}
-	if flags.SelfSignedKeychainItem != "" {
-		cfg.SelfSignedKeychainItem = flags.SelfSignedKeychainItem
-	}
-	if flags.SelfSignedAlgorithm != "" {
-		cfg.SelfSignedAlgorithm = flags.SelfSignedAlgorithm
-	}
-	return cfg
-}
-
-// newServerTLSConfig builds a server *tls.Config from cfg using either
-// cert_file/key_file or, when self-signed TLS is enabled,
-// webapp.TLSConfigUsingSelfSignedCert (defaulting SelfSignedAlgorithm to
-// webapp.SelfSignedKeyMLDSA65). When cfg.SelfSignedKeychainItem is set, the
-// certificate is cached in the macOS keychain using kc (or any
-// file.ReadWriteFileFS in ctx for testing). Returns (nil, nil) when TLS is not
-// configured.
-func newServerTLSConfig(ctx context.Context, cfg TLSCertConfig, kc ICloudKeychainConfig, hosts ...string) (*tls.Config, error) {
-	if cfg.TLSPolicy == "" {
-		cfg.TLSPolicy = webapp.TLSPolicyStrict
-	}
-	if err := validateTLSCerts("", cfg); err != nil {
+// newServerTLSConfig returns the server *tls.Config implied by cfg for the
+// specified hosts, or nil when TLS is not configured. A self-signed
+// certificate named by cfg.SelfSignedKeychainItem is cached in the keychain
+// (see withTLSKeychain).
+func newServerTLSConfig(ctx context.Context, cfg webappcmd.ServerTLSConfig, kc ICloudKeychainConfig, hosts ...string) (*tls.Config, error) {
+	ctx, err := withTLSKeychain(ctx, cfg, kc)
+	if err != nil {
 		return nil, err
 	}
-	hasFiles := cfg.CertFile != "" || cfg.KeyFile != ""
-	useSelfSigned := cfg.SelfSigned || cfg.SelfSignedCache != "" || cfg.SelfSignedKeychainItem != ""
-	var tlsCfg *tls.Config
-	var err error
-	switch {
-	case hasFiles:
-		tlsCfg, err = cfg.TLSConfig()
-		if err != nil {
-			return nil, err
-		}
-	case useSelfSigned:
-		var store file.ReadWriteFileFS
-		cacheName := cfg.SelfSignedCache
-		if cfg.SelfSignedKeychainItem != "" {
-			cacheName = cfg.SelfSignedKeychainItem
-			if s, ok := keyscmd.ReadWriteKeychainFSFromContext(ctx); ok && s != nil {
-				store = s
-			} else {
-				store, err = newSelfSignedKeychainFS(kc)
-				if err != nil {
-					return nil, err
-				}
-			}
-		} else if cacheName != "" {
-			if s, ok := file.ReadWriteFileFSFromContext(ctx); ok && s != nil {
-				store = s
-			} else {
-				store = localfs.New(localfs.WithFileLocking())
-			}
-		}
-		alg := cmp.Or(cfg.SelfSignedAlgorithm, webapp.SelfSignedKeyMLDSA65)
-		tlsCfg, err = webapp.TLSConfigUsingSelfSignedCert(
-			ctx,
-			store,
-			cacheName,
-			webapp.WithSelfSignedHosts(hosts...),
-			webapp.WithSelfSignedOrganizations("github-runner-orchestrator"),
-			webapp.WithSelfSignedKeyAlgorithm(alg),
-			webapp.WithSelfSignedTLSPolicy(cfg.TLSPolicy),
-		)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		return nil, nil
+	opts := []webappcmd.ServerTLSOption{
+		webappcmd.WithServerTLSHosts(hosts...),
+		webappcmd.WithServerTLSOrganization(tlsOrganization),
 	}
-	webapp.LogNonStrictClients(ctx, tlsCfg)
-	return tlsCfg, nil
+	if fs, ok := keyscmd.ReadWriteKeychainFSFromContext(ctx); ok && fs != nil {
+		opts = append(opts, webappcmd.WithServerTLSKeychain(fs))
+	}
+	return cfg.TLSConfig(ctx, opts...)
 }
