@@ -22,29 +22,29 @@ import (
 )
 
 func TestValidateListenAddress(t *testing.T) {
-	valid := []string{
-		"127.0.0.1:8088",
-		"127.0.0.1",
-		"localhost:8088",
-		"localhost",
+	validate := func(addr string) error {
+		return Config{WebUI: WebUIConfig{Enabled: true, ListenAddress: addr}}.Validate()
 	}
-	for _, addr := range valid {
-		if err := validateListenAddress(addr); err != nil {
-			t.Errorf("validateListenAddress(%q) returned error: %v, want nil", addr, err)
+	for _, addr := range []string{
+		"127.0.0.1:8088",
+		"127.0.0.2:8088",
+		"[::1]:8088",
+		"localhost:8088",
+	} {
+		if err := validate(addr); err != nil {
+			t.Errorf("Validate with listen address %q returned error: %v, want nil", addr, err)
 		}
 	}
-
-	invalid := []string{
+	for _, addr := range []string{
+		"127.0.0.1",
 		":8088",
 		"0.0.0.0:8088",
 		"0.0.0.0",
 		"192.168.1.1:8088",
 		"8.8.8.8:8088",
-		"",
-	}
-	for _, addr := range invalid {
-		if err := validateListenAddress(addr); err == nil {
-			t.Errorf("validateListenAddress(%q) succeeded, want error", addr)
+	} {
+		if err := validate(addr); err == nil || !strings.Contains(err.Error(), "web_ui.listen_address") {
+			t.Errorf("Validate with listen address %q: got %v, want a web_ui.listen_address error", addr, err)
 		}
 	}
 }

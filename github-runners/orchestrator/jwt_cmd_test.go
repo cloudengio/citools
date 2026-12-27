@@ -7,9 +7,11 @@ package main
 import (
 	"context"
 	"crypto/mldsa"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/webapp/cookies"
 	"cloudeng.io/webapp/webauth/jwtutil"
+	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/internal/ui"
 	"github.com/lestrrat-go/jwx/v4/jwt"
 )
@@ -33,11 +36,11 @@ func TestJWTCreate(t *testing.T) {
 	filename := filepath.Join(t.TempDir(), "orch-key-1.json")
 
 	// Test 1: Create a new key pair, written to filename.
-	flags := &JWTCreateFlags{
+	flags := &JWTCreateFlags{CreateFlags: jwtcmd.CreateFlags{
 		KeyID:   "orch-key-1",
 		KeyUser: "testuser",
 		Update:  false,
-	}
+	}}
 	if err := cmd.Create(ctx, flags, []string{filename}); err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -111,11 +114,11 @@ func TestJWTCreate(t *testing.T) {
 	t.Run("algorithm/mldsa44", func(t *testing.T) {
 		alg := "mldsa44"
 		algFile := filepath.Join(t.TempDir(), "orch-"+alg+".json")
-		algFlags := &JWTCreateFlags{
+		algFlags := &JWTCreateFlags{CreateFlags: jwtcmd.CreateFlags{
 			KeyID:     "orch-" + alg,
 			KeyUser:   "testuser",
-			Algorithm: alg,
-		}
+			Algorithm: jwtcmd.Algorithm(alg),
+		}}
 		if err := cmd.Create(ctx, algFlags, []string{algFile}); err != nil {
 			t.Fatalf("Create %s failed: %v", alg, err)
 		}
@@ -142,13 +145,30 @@ func TestJWTCreate(t *testing.T) {
 	})
 
 	for _, badAlg := range []string{"mldsa65", "mldsa87", "rs256"} {
-		if err := cmd.Create(ctx, &JWTCreateFlags{
+		if err := cmd.Create(ctx, &JWTCreateFlags{CreateFlags: jwtcmd.CreateFlags{
 			KeyID:     "bad-alg-key",
 			KeyUser:   "testuser",
-			Algorithm: badAlg,
-		}, []string{filepath.Join(t.TempDir(), "bad.json")}); err == nil {
+			Algorithm: jwtcmd.Algorithm(badAlg),
+		}}, []string{filepath.Join(t.TempDir(), "bad.json")}); err == nil {
 			t.Errorf("expected an error for unsupported signing algorithm %q", badAlg)
 		}
+	}
+
+	// Test 5: the key ID defaults to defaultJWTKeyID and the algorithm to
+	// ML-DSA-44.
+	defFile := filepath.Join(t.TempDir(), "default.json")
+	if err := cmd.Create(ctx, &JWTCreateFlags{CreateFlags: jwtcmd.CreateFlags{KeyUser: "testuser"}}, []string{defFile}); err != nil {
+		t.Fatalf("Create with defaults failed: %v", err)
+	}
+	defInfo, err := keyscmd.ReadKeyInfoFromLocalJSON(ctx, defFile)
+	if err != nil {
+		t.Fatalf("ReadKeyInfoFromLocalJSON failed: %v", err)
+	}
+	if defInfo.ID != defaultJWTKeyID {
+		t.Errorf("got key ID %q, want %q", defInfo.ID, defaultJWTKeyID)
+	}
+	if raw, err := os.ReadFile(defFile); err != nil || !strings.Contains(string(raw), `"ML-DSA-44"`) {
+		t.Errorf("expected an ML-DSA-44 key, got %s, %v", raw, err)
 	}
 }
 
@@ -166,7 +186,7 @@ func TestJWTIssuer(t *testing.T) {
 	ctx = keys.ContextWithKey(ctx, keyInfo)
 
 	cfg := Config{
-		JWTIssuer: &JWTIssuerConfig{
+		JWTIssuer: &jwtcmd.IssuerConfig{
 			JWTCookieSignerConfig: jwtutil.JWTCookieSignerConfig{
 				JWTCookieConfig: jwtutil.JWTCookieConfig{
 					Name:     "orch_jwt",
@@ -197,11 +217,11 @@ func TestJWTIssuer(t *testing.T) {
 	}
 
 	cmd := JWTCommand{}
-	issuerFlags := &JWTIssuerFlags{
+	issuerFlags := &JWTIssuerFlags{IssuerFlags: jwtcmd.IssuerFlags{
 		Address:     "127.0.0.1:0",
 		OneShot:     true,
 		OpenBrowser: true,
-	}
+	}}
 
 	serveErrCh := make(chan error, 1)
 	go func() {
@@ -307,7 +327,7 @@ func TestJWTIssuerEmptyAddress(t *testing.T) {
 	ctx = keys.ContextWithKey(ctx, keyInfo)
 
 	cfg := Config{
-		JWTIssuer: &JWTIssuerConfig{
+		JWTIssuer: &jwtcmd.IssuerConfig{
 			JWTCookieSignerConfig: jwtutil.JWTCookieSignerConfig{
 				JWTCookieConfig: jwtutil.JWTCookieConfig{
 					Name:     "orch_jwt",
@@ -327,8 +347,8 @@ func TestJWTIssuerEmptyAddress(t *testing.T) {
 		},
 	}
 
-	flags := &JWTIssuerFlags{
-		Address:     "", // Empty address must default and normalize to 127.0.0.1:0
+	flags := jwtcmd.IssuerFlags{
+		Address:     "", // An empty address defaults to 127.0.0.1:0
 		OneShot:     true,
 		OpenBrowser: true,
 	}
@@ -348,9 +368,6 @@ func TestJWTIssuerEmptyAddress(t *testing.T) {
 
 	select {
 	case authURL := <-urlCh:
-		if flags.Address != "127.0.0.1:0" {
-			t.Errorf("expected flags.Address to be normalized to 127.0.0.1:0, got %q", flags.Address)
-		}
 		parsed, err := url.Parse(authURL)
 		if err != nil {
 			t.Fatalf("invalid auth URL: %v", err)
@@ -392,9 +409,7 @@ func TestGetJWTValidator(t *testing.T) {
 	// Case 1: a configured verification key validates a token signed by it.
 	cfg := Config{
 		WebUI: WebUIConfig{
-			JWTVerification: &JWTValidatorConfig{
-				VerificationKeys: []keys.KeySpec{info1.KeySpec()},
-			},
+			JWTVerification: testVerifierConfig("orch_jwt", info1.KeySpec()),
 		},
 	}
 	v1, err := getJWTValidator(ctx, cfg)
@@ -417,9 +432,7 @@ func TestGetJWTValidator(t *testing.T) {
 	}
 	cfgMLDSA := Config{
 		WebUI: WebUIConfig{
-			JWTVerification: &JWTValidatorConfig{
-				VerificationKeys: []keys.KeySpec{mldsaInfo.KeySpec()},
-			},
+			JWTVerification: testVerifierConfig("orch_jwt", mldsaInfo.KeySpec()),
 		},
 	}
 	vMLDSA, err := getJWTValidator(ctx, cfgMLDSA)
@@ -438,13 +451,30 @@ func TestGetJWTValidator(t *testing.T) {
 	// Case 3: a configured but nonexistent verification key fails.
 	cfgMissing := Config{
 		WebUI: WebUIConfig{
-			JWTVerification: &JWTValidatorConfig{
-				VerificationKeys: []keys.KeySpec{{ID: "nonexistent", User: "user1"}},
-			},
+			JWTVerification: testVerifierConfig("orch_jwt", keys.KeySpec{ID: "nonexistent", User: "user1"}),
 		},
 	}
-	if _, err := getJWTValidator(ctx, cfgMissing); err == nil {
-		t.Error("getJWTValidator: got nil error, want an error for a nonexistent key")
+	if _, err := getJWTValidator(ctx, cfgMissing); !errors.Is(err, jwtutil.ErrKeyNotFound) {
+		t.Errorf("getJWTValidator: got %v, want ErrKeyNotFound for a nonexistent key", err)
+	}
+
+	// Case 4: the configured issuer and audience are enforced.
+	other, err := jwt.NewBuilder().Subject("test").IssuedAt(time.Now()).
+		Issuer("someone-else").Audience([]string{"orchestrator"}).
+		Expiration(time.Now().Add(time.Hour)).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jwtutil.SignerForKey(ctx, info1.KeySpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBytes, err := signer.Sign(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v1.ParseAndValidate(ctx, otherBytes); err == nil {
+		t.Error("ParseAndValidate: got nil error for a token from a different issuer")
 	}
 }
 
@@ -457,6 +487,7 @@ func signTestToken(t *testing.T, ctx context.Context, info keys.Info) ([]byte, e
 		return nil, err
 	}
 	tok, err := jwt.NewBuilder().Subject("test").IssuedAt(time.Now()).
+		Issuer("github-runner-orchestrator").Audience([]string{"orchestrator"}).
 		Expiration(time.Now().Add(time.Hour)).Build()
 	if err != nil {
 		return nil, err
@@ -515,7 +546,7 @@ func TestRunUIHandlerOnIssueJWT(t *testing.T) {
 		ctxKey := keys.ContextWithKey(ctx, keyInfo)
 
 		cfg := Config{
-			JWTIssuer: &JWTIssuerConfig{
+			JWTIssuer: &jwtcmd.IssuerConfig{
 				JWTCookieSignerConfig: jwtutil.JWTCookieSignerConfig{
 					JWTCookieConfig: jwtutil.JWTCookieConfig{
 						Name:     "orch_jwt",

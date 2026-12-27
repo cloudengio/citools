@@ -90,7 +90,7 @@ func TestConfigValidate(t *testing.T) {
 				WebUI:   WebUIConfig{Enabled: true, ListenAddress: "0.0.0.0:8088"},
 				VMPools: testPools("macos"),
 			},
-			"must resolve to 127.0.0.1",
+			"must be a loopback address",
 		},
 		{
 			// The address is only checked when the web UI is enabled.
@@ -118,19 +118,6 @@ func TestConfigValidate(t *testing.T) {
 		}
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%v: got %v, want it to mention %q", tc.name, err, tc.wantErr)
-		}
-	}
-}
-
-func TestValidateSigningAlgorithm(t *testing.T) {
-	for _, alg := range []string{"", "ed25519", "Ed25519", "eddsa", "mldsa44", "ML-DSA-44"} {
-		if err := ValidateSigningAlgorithm(alg); err != nil {
-			t.Errorf("ValidateSigningAlgorithm(%q) unexpected error: %v", alg, err)
-		}
-	}
-	for _, alg := range []string{"mldsa65", "ml-dsa-65", "mldsa87", "ml-dsa-87", "rsa", "rs256", "es256"} {
-		if err := ValidateSigningAlgorithm(alg); err == nil {
-			t.Errorf("ValidateSigningAlgorithm(%q) expected error, got nil", alg)
 		}
 	}
 }

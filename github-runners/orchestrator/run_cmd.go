@@ -13,17 +13,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"cloudeng.io/cmdutil"
 	"cloudeng.io/cmdutil/flags"
-	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/cmdutil/subcmd"
 	"cloudeng.io/logging/ctxlog"
+	"cloudeng.io/webapp/webappcmd"
 	"cloudeng.io/webapp/webassets"
 	"cloudeng.io/webapp/webauth/jwtutil"
+	"cloudeng.io/webapp/webauth/jwtutil/jwtcmd"
 	"cloudeng.io/webapp/websec"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/githubclient"
 	"github.com/cloudengio/citools/runners/macos/orchestrator/githubwebhook"
@@ -37,7 +37,7 @@ import (
 // down. It returns nil, nil when the web UI is disabled. The server is started before
 // the rest of initialization completes; the backend's handler is wired in later
 // (via SetHandler) so pool/workflow data fills in as it becomes available.
-func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJWT bool, cookieName string) (*http.Server, error) {
+func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJWT bool) (*http.Server, error) {
 	if cfg.WebUI.ListenAddress == "" {
 		return nil, fmt.Errorf("web UI listen address is not configured")
 	}
@@ -59,8 +59,7 @@ func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJW
 		if err != nil {
 			return nil, err
 		}
-
-		secOpts = append(secOpts, websec.WithJWTCookie(cookieName, validator))
+		secOpts = append(secOpts, websec.WithJWTCookie(validator.Name(), validator))
 	}
 
 	handler := websec.NewLocalHost(server.Handler(), secOpts...)
@@ -94,34 +93,14 @@ func startWebUI(ctx context.Context, cfg Config, backend *webuiBackend, verifyJW
 	return srv, nil
 }
 
-func getJWTValidator(ctx context.Context, cfg Config) (jwtutil.Validator, error) {
+// getJWTValidator returns the validator for the web UI's JWT cookie, which
+// checks the token's signature against the configured verification keys and
+// its issuer, audience, subject and claims against the configuration.
+func getJWTValidator(ctx context.Context, cfg Config) (*jwtutil.CookieValidator, error) {
 	if cfg.WebUI.JWTVerification == nil {
 		return nil, fmt.Errorf("JWT verification requested, but no verification keys are configured")
 	}
-	verificationKeys, err := resolveKeyInfo(ctx, cfg.WebUI.JWTVerification.VerificationKeys)
-	if err != nil {
-		return nil, err
-	}
-	return jwtutil.ValidatorForKeys(ctx, verificationKeys...)
-}
-
-// resolveKeyInfo resolves each spec against the key store in ctx: unlike
-// jwtutil's own signer-focused helpers, ValidatorForKeys takes the resolved
-// keys.Info directly rather than looking specs up itself.
-func resolveKeyInfo(ctx context.Context, specs []keys.KeySpec) ([]keys.Info, error) {
-	store, ok := keys.KeyStoreFromContext(ctx)
-	if !ok || store == nil {
-		return nil, fmt.Errorf("%w: no verification keys available", jwtutil.ErrNoKeyStore)
-	}
-	infos := make([]keys.Info, 0, len(specs))
-	for _, spec := range specs {
-		info, ok := store.Get(spec.User, spec.ID)
-		if !ok {
-			return nil, fmt.Errorf("%w: %v", jwtutil.ErrKeyNotFound, spec)
-		}
-		infos = append(infos, info)
-	}
-	return infos, nil
+	return cfg.WebUI.JWTVerification.NewCookieValidator(ctx)
 }
 
 // shutdownWebUI stops the web UI server, giving in-flight requests a short grace
@@ -147,7 +126,7 @@ type RunFlags struct {
 	DeleteOrphanedVMs bool `subcmd:"delete-orphaned-vms,false,delete any orphaned VMs that are found at startup"`
 	NoMenuBar         bool `subcmd:"no-menu-bar,false,disable the macOS menu bar status item"`
 	VerifyJWT         bool `subcmd:"verify-jwt,false,enable JWT verification for the web UI server"`
-	TLSCertFlags
+	webappcmd.ServerTLSFlags
 }
 
 // statusRetention returns how long completed workflow records should be kept in
@@ -230,20 +209,16 @@ func (r RunCommand) runWithUIMode(ctx context.Context, fv *RunFlags, mode ui.Mod
 
 	var backend *webuiBackend
 	if cfg.WebUI.Enabled {
-		cfg.WebUI.TLSCerts = mergeTLSCertConfig(cfg.WebUI.TLSCerts, fv.TLSCertFlags)
+		cfg.WebUI.TLSCerts = cfg.WebUI.TLSCerts.Merge(fv.ServerTLSFlags)
 
 		// Start the web UI immediately so it is available (serving config and an
 		// empty-but-live dashboard) while the slower parts of initialization below
 		// proceed; the handler is wired in once ready and the UI fills in.
 		backend = newWebUIBackend(cfg, ConfigFileFromContext(ctx))
-		cookieName := ""
-		if cfg.WebUI.JWTVerification != nil {
-			cookieName = cfg.WebUI.JWTVerification.Name
-		}
-		if cookieName == "" {
+		if cfg.WebUI.JWTVerification == nil || cfg.WebUI.JWTVerification.Name == "" {
 			return fmt.Errorf("no JWT cookie name configured")
 		}
-		srv, err := startWebUI(ctx, cfg, backend, fv.VerifyJWT || cfg.WebUI.JWTVerification != nil, cookieName)
+		srv, err := startWebUI(ctx, cfg, backend, fv.VerifyJWT || cfg.WebUI.JWTVerification != nil)
 		if err != nil {
 			return err
 		}
@@ -299,7 +274,7 @@ func (r RunCommand) runWithUIMode(ctx context.Context, fv *RunFlags, mode ui.Mod
 
 	webURL := ""
 	if cfg.WebUI.Enabled && cfg.WebUI.ListenAddress != "" {
-		webURL = formatWebURL(cfg.WebUI.ListenAddress, cfg.WebUI.TLSCerts.Enabled())
+		webURL = jwtcmd.ServerURL(cfg.WebUI.ListenAddress, cfg.WebUI.TLSCerts.Enabled())
 	}
 
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -366,7 +341,7 @@ func (h *runUIHandler) OnIssueJWT() {
 		issueCtx, issueCancel := context.WithTimeout(h.ctx, 5*time.Minute)
 		defer issueCancel()
 
-		flags := &JWTIssuerFlags{
+		flags := jwtcmd.IssuerFlags{
 			Address:       "127.0.0.1:0",
 			OneShot:       true,
 			OpenBrowser:   true,
@@ -430,17 +405,6 @@ func (h *runUIHandler) OnQuit() {
 func defaultServiceLogPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Library", "Logs", serviceLabel, internal.OrchestratorBinary+".service.out.log")
-}
-
-func formatWebURL(listenAddr string, tlsEnabled bool) string {
-	scheme := "http://"
-	if tlsEnabled {
-		scheme = "https://"
-	}
-	if strings.HasPrefix(listenAddr, ":") {
-		return scheme + "127.0.0.1" + listenAddr
-	}
-	return scheme + listenAddr
 }
 
 // isCleanShutdown reports whether err is a clean shutdown for this command,

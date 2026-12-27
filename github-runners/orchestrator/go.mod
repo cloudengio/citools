@@ -17,7 +17,7 @@ require (
 	cloudeng.io/vms v0.0.0-20261222201711-4e3b0590ef88
 	cloudeng.io/webapi/clients/github v0.0.0-20261218003806-7ad399227f34
 	cloudeng.io/webapi/operations v0.0.0-20261218003806-7ad399227f34
-	cloudeng.io/webapp v0.0.0-20261220194816-e4992c4d2421
+	cloudeng.io/webapp v0.0.0-20261225211039-a08268ce947f
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-github/v89 v89.0.0
