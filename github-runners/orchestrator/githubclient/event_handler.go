@@ -147,27 +147,34 @@ func (r *WorkflowEventHandler) Workflow(name string) (WorkflowSnapshot, bool) {
 	return r.status.get(name)
 }
 
-// ErrWorkflowNotRunning is returned by Cancel when no live workflow with the
-// given name exists (it may already have completed).
+// ErrWorkflowNotRunning is returned by Cancel and CancelAndRerun when no live
+// workflow with the given name exists (it may already have completed).
 var ErrWorkflowNotRunning = errors.New("no such running workflow")
+
+// liveJob returns the GitHub job that the named live workflow instance is
+// running, see WorkflowInstance.githubJob.
+func (r *WorkflowEventHandler) liveJob(name string) (githubJob, error) {
+	inst, ok := r.workflowManager.getInstance(name)
+	if !ok {
+		return githubJob{}, ErrWorkflowNotRunning
+	}
+	return inst.githubJob()
+}
 
 // Cancel cancels a running workflow job by runner-instance name. It cancels the
 // job's GitHub workflow run; the resulting "completed" webhook then tears the
 // job's VM down through the normal completion path (see handleCompleted). It
 // returns ErrWorkflowNotRunning if no live instance exists for name.
 func (r *WorkflowEventHandler) Cancel(ctx context.Context, name string) error {
-	inst, ok := r.workflowManager.getInstance(name)
-	if !ok {
-		return ErrWorkflowNotRunning
+	job, err := r.liveJob(name)
+	if err != nil {
+		return err
 	}
-	event := inst.Event
-	fullName := event.GetRepo().GetFullName()
-	runID := event.GetWorkflowJob().GetRunID()
-	if fullName == "" || runID == 0 {
+	if job.Repo == "" || job.RunID == 0 {
 		return fmt.Errorf("workflow %q has no cancellable GitHub run", name)
 	}
-	if err := r.clients.CancelWorkflowRunFullName(ctx, fullName, runID); err != nil {
-		return fmt.Errorf("failed to cancel GitHub run %d for %s: %w", runID, fullName, err)
+	if err := r.clients.CancelWorkflowRunFullName(ctx, job.Repo, job.RunID); err != nil {
+		return fmt.Errorf("failed to cancel GitHub run %d for %s: %w", job.RunID, job.Repo, err)
 	}
 	// Reflect the request immediately; the "completed" webhook will move the
 	// record to canceled and tear the VM down.
@@ -177,64 +184,58 @@ func (r *WorkflowEventHandler) Cancel(ctx context.Context, name string) error {
 			rec.Err = "cancellation requested"
 		}
 	})
-	ctxlog.Info(ctx, "workflow cancellation requested", "name", name, "repo", fullName, "run_id", runID)
+	ctxlog.Info(ctx, "workflow cancellation requested", "name", name, "repo", job.Repo, "run_id", job.RunID)
 	return nil
 }
 
-// CancelAndRerun cancels the workflow run on GitHub (waiting until GitHub
-// reports the job as completed/canceled) and then requests a rerun of that job
-// using the orchestrator's existing GitHub API client. It returns
-// ErrWorkflowNotRunning if no live instance or recorded snapshot exists for name.
+// cancelAndRerunWait is the longest that CancelAndRerun waits for the
+// canceled run's jobs to complete, in addition to the time that
+// EnsureJobCompletedOrCanceled waits for the job itself.
+const cancelAndRerunWait = 30 * time.Second
+
+// CancelAndRerun cancels the GitHub workflow run of a running job, waits for
+// all of that run's jobs to complete, since GitHub will not rerun a job of a
+// run that is in progress, and then reruns the job and any jobs that depend on
+// it. Other jobs of the run stay canceled. It returns ErrWorkflowNotRunning if
+// no live instance exists for name.
 func (r *WorkflowEventHandler) CancelAndRerun(ctx context.Context, name string) error {
-	var fullName, jobName string
-	var runID, jobID int64
-	isLive := false
-
-	if inst, ok := r.workflowManager.getInstance(name); ok {
-		isLive = true
-		fullName = inst.Event.GetRepo().GetFullName()
-		runID = inst.Event.GetWorkflowJob().GetRunID()
-		jobID = inst.Event.GetWorkflowJob().GetID()
-		jobName = inst.Event.GetWorkflowJob().GetName()
-		if inst.JobStarted != nil {
-			if inst.JobStarted.Repository != "" {
-				fullName = inst.JobStarted.Repository
-			}
-			if inst.JobStarted.RunID != 0 {
-				runID = inst.JobStarted.RunID
-			}
-		}
-	} else if snap, ok := r.status.get(name); ok {
-		fullName = snap.RepoFullName
-		runID = snap.RunID
-		jobID = snap.JobID
-		jobName = snap.JobName
-	} else {
-		return ErrWorkflowNotRunning
+	job, err := r.liveJob(name)
+	if err != nil {
+		return err
 	}
-
-	if fullName == "" || jobID == 0 {
-		return fmt.Errorf("workflow %q has no rerunnable GitHub job (repo=%q, run_id=%d, job_id=%d)", name, fullName, runID, jobID)
+	if job.Repo == "" || job.RunID == 0 || job.JobID == 0 {
+		return fmt.Errorf("workflow %q has no rerunnable GitHub job (repo=%q, run_id=%d, job_id=%d)", name, job.Repo, job.RunID, job.JobID)
 	}
-
-	if isLive {
-		r.status.upsert(name, func(rec *WorkflowSnapshot) {
-			rec.State = WorkflowCanceled
-			if rec.Err == "" {
-				rec.Err = "cancellation and rerun requested"
-			}
-		})
+	if err := r.clients.EnsureJobCompletedOrCanceled(ctx, job.Repo, job.RunID, job.JobID, job.Name); err != nil {
+		return fmt.Errorf("failed to cancel GitHub job %d (run %d) for %s: %w", job.JobID, job.RunID, job.Repo, err)
 	}
-
-	if err := r.clients.EnsureJobCompletedOrCanceled(ctx, fullName, runID, jobID, jobName); err != nil {
-		return fmt.Errorf("failed to cancel GitHub job %d (run %d) for %s: %w", jobID, runID, fullName, err)
+	if err := r.clients.WaitForRunJobsCompleted(ctx, job.Repo, job.RunID, cancelAndRerunWait); err != nil {
+		err = fmt.Errorf("GitHub run %d for %s was canceled but did not complete: %w", job.RunID, job.Repo, err)
+		r.markCanceled(name, err)
+		return err
 	}
-	if err := r.clients.RerunWorkflowJobFullName(ctx, fullName, jobID); err != nil {
-		return fmt.Errorf("failed to rerun GitHub job %d for %s: %w", jobID, fullName, err)
+	if err := r.clients.RerunWorkflowJobFullName(ctx, job.Repo, job.JobID); err != nil {
+		err = fmt.Errorf("failed to rerun GitHub job %d for %s: %w", job.JobID, job.Repo, err)
+		r.markCanceled(name, err)
+		return err
 	}
-
-	ctxlog.Info(ctx, "workflow cancel and rerun requested", "name", name, "repo", fullName, "run_id", runID, "job_id", jobID)
+	r.markCanceled(name, nil)
+	ctxlog.Info(ctx, "workflow cancel and rerun requested", "name", name, "repo", job.Repo, "run_id", job.RunID, "job_id", job.JobID)
 	return nil
+}
+
+// markCanceled records that the named workflow's run was canceled by
+// CancelAndRerun, with rerunErr if the rerun could not be requested.
+func (r *WorkflowEventHandler) markCanceled(name string, rerunErr error) {
+	r.status.upsert(name, func(rec *WorkflowSnapshot) {
+		rec.State = WorkflowCanceled
+		switch {
+		case rerunErr != nil:
+			rec.Err = "canceled; rerun failed: " + rerunErr.Error()
+		case rec.Err == "":
+			rec.Err = "canceled and rerun requested"
+		}
+	})
 }
 
 // PoolStatus returns a snapshot of every configured VM pool and its VMs.
@@ -468,6 +469,17 @@ func (r *WorkflowEventHandler) handleInProgressEvent(ctx context.Context, event 
 		}
 		return
 	}
+	// The event names the job that GitHub actually gave this runner, which
+	// is not always the one that it was started for.
+	job := jobFromEvent(event)
+	inst.setAssignedJob(job)
+	r.status.upsert(inst.Name, func(rec *WorkflowSnapshot) {
+		rec.RepoFullName, rec.RunID, rec.JobID, rec.JobName = job.Repo, job.RunID, job.JobID, job.Name
+		rec.JobURL = event.GetWorkflowJob().GetHTMLURL()
+		if rec.JobURL == "" {
+			rec.JobURL = jobURL(job.Repo, job.RunID, job.JobID)
+		}
+	})
 	logger := LoggerWithWorkflowInstance(ctxlog.Logger(ctx), inst)
 	logger.Info("workflow_job in_progress event")
 }
@@ -572,8 +584,8 @@ func (r *WorkflowEventHandler) handleQueuedEvent(ctx context.Context, event *gog
 	// later advance this to the completed state (or if it already arrived, advance now).
 	r.status.upsert(inst.Name, func(rec *WorkflowSnapshot) {
 		rec.VMCompletedAt = time.Now()
-		if inst.JobStarted != nil {
-			rec.JobStarted = inst.JobStarted
+		if js := inst.jobStartedInfo(); js != nil {
+			rec.JobStarted = js
 		}
 		if runErr != nil {
 			if rec.Result == "" {
