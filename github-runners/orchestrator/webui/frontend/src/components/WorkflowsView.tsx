@@ -1,38 +1,50 @@
 import { useState } from 'react'
-import { CANCELLABLE_STATES, cancelWorkflow, logURL, type WorkflowStatus } from '../api/client'
+import { CANCELLABLE_STATES, cancelAndRerunWorkflow, cancelWorkflow, logURL, type WorkflowStatus } from '../api/client'
 import { Badge } from './Badge'
 import { LiveDuration } from './LiveDuration'
 import { fmtTime } from '../format'
 
 function CancelButton({ wf }: { wf: WorkflowStatus }) {
-  const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<'cancel' | 'rerun' | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
   if (!CANCELLABLE_STATES.includes(wf.state)) {
     return <span className="muted">—</span>
   }
 
-  const onClick = async () => {
-    if (!window.confirm(`Cancel workflow "${wf.name}"? This cancels the GitHub run and deletes its VM.`)) {
+  const runAction = async (action: 'cancel' | 'rerun') => {
+    const prompt = action === 'cancel'
+      ? `Cancel workflow "${wf.name}"? This cancels the GitHub run and deletes its VM.`
+      : `Cancel and rerun workflow "${wf.name}"? This cancels the GitHub run, deletes its VM, and restarts the job on GitHub.`
+    if (!window.confirm(prompt)) {
       return
     }
-    setBusy(true)
+    setBusyAction(action)
     setErr(null)
     try {
-      await cancelWorkflow(wf.name)
+      if (action === 'cancel') {
+        await cancelWorkflow(wf.name)
+      } else {
+        await cancelAndRerunWorkflow(wf.name)
+      }
       // The row updates via the SSE-driven refresh once the state changes.
     } catch (e) {
       setErr(String(e instanceof Error ? e.message : e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
   return (
     <>
-      <button className="btn-danger sm" onClick={onClick} disabled={busy}>
-        {busy ? 'Canceling…' : 'Cancel'}
-      </button>
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        <button className="btn-danger sm" onClick={() => runAction('cancel')} disabled={busyAction !== null}>
+          {busyAction === 'cancel' ? 'Canceling…' : 'Cancel'}
+        </button>
+        <button className="btn-danger sm" onClick={() => runAction('rerun')} disabled={busyAction !== null}>
+          {busyAction === 'rerun' ? 'Rerunning…' : 'Cancel + Rerun'}
+        </button>
+      </div>
       {err && <div className="err-text">{err}</div>}
     </>
   )

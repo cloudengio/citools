@@ -168,6 +168,32 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /workflows/{name}/cancel-and-rerun:
+    post:
+      operationId: cancelAndRerunWorkflow
+      summary: Cancel a workflow job on GitHub and request a rerun of that job
+      tags: [workflows]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "202":
+          description: Cancellation and rerun were requested.
+        "404":
+          description: No such workflow.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Failed to cancel and rerun workflow job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /workflows/{name}/logs:
     get:
       operationId: listWorkflowLogs

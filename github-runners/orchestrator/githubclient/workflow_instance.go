@@ -216,84 +216,10 @@ func (wi *WorkflowInstance) RunJob(ctx context.Context, clients *RepoClients, st
 
 	// a) Compare jobStarted values with values in wi based on guaranteed identical fields:
 	// Run ID, Run Attempt, Repository Name, Repository Owner, Triggering Actor,
-	// and Workflow Name.
-	// Note: Job name is NOT checked as $GITHUB_JOB (YAML ID) can differ from workflow_job.name.
-	// Commit SHA and Git Ref are also NOT checked because on pull_request events GitHub creates
-	// a test merge commit ($GITHUB_SHA / refs/pull/X/merge) which differs from workflow_job.head_sha / head_branch.
-	if jobStarted != nil {
-		var diffs []string
-
-		// 1. Run ID: $GITHUB_RUN_ID vs .workflow_job.run_id
-		expectedRunID := int64(0)
-		if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-			expectedRunID = wi.Event.GetWorkflowJob().GetRunID()
-		}
-		if jobStarted.RunID != 0 && expectedRunID != 0 && jobStarted.RunID != expectedRunID {
-			diffs = append(diffs, fmt.Sprintf("run_id mismatch: assigned=%d expected=%d", jobStarted.RunID, expectedRunID))
-		}
-
-		// 2. Run Attempt: $GITHUB_RUN_ATTEMPT vs .workflow_job.run_attempt
-		expectedRunAttempt := int64(0)
-		if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-			expectedRunAttempt = wi.Event.GetWorkflowJob().GetRunAttempt()
-		}
-		if jobStarted.RunAttempt != 0 && expectedRunAttempt != 0 && jobStarted.RunAttempt != expectedRunAttempt {
-			diffs = append(diffs, fmt.Sprintf("run_attempt mismatch: assigned=%d expected=%d", jobStarted.RunAttempt, expectedRunAttempt))
-		}
-
-		// 3. Repository Name: $GITHUB_REPOSITORY vs .repository.full_name
-		expectedRepo := ""
-		if wi.Event != nil && wi.Event.GetRepo() != nil {
-			expectedRepo = wi.Event.GetRepo().GetFullName()
-		}
-		if jobStarted.Repository != "" && expectedRepo != "" && !strings.EqualFold(jobStarted.Repository, expectedRepo) {
-			diffs = append(diffs, fmt.Sprintf("repository mismatch: assigned=%q expected=%q", jobStarted.Repository, expectedRepo))
-		}
-
-		// 4. Repository Owner: $GITHUB_REPOSITORY_OWNER vs .repository.owner.login
-		expectedOwner := ""
-		if wi.Event != nil && wi.Event.GetRepo() != nil && wi.Event.GetRepo().GetOwner() != nil {
-			expectedOwner = wi.Event.GetRepo().GetOwner().GetLogin()
-		}
-		if jobStarted.RepositoryOwner != "" && expectedOwner != "" && !strings.EqualFold(jobStarted.RepositoryOwner, expectedOwner) {
-			diffs = append(diffs, fmt.Sprintf("repository_owner mismatch: assigned=%q expected=%q", jobStarted.RepositoryOwner, expectedOwner))
-		}
-
-		// 5. Triggering Actor: $GITHUB_ACTOR vs .sender.login
-		expectedActor := ""
-		if wi.Event != nil && wi.Event.GetSender() != nil {
-			expectedActor = wi.Event.GetSender().GetLogin()
-		}
-		if jobStarted.Actor != "" && expectedActor != "" && !strings.EqualFold(jobStarted.Actor, expectedActor) {
-			diffs = append(diffs, fmt.Sprintf("actor mismatch: assigned=%q expected=%q", jobStarted.Actor, expectedActor))
-		}
-
-		// 6. Workflow Name: $GITHUB_WORKFLOW vs .workflow_job.workflow_name
-		expectedWorkflow := ""
-		if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-			expectedWorkflow = wi.Event.GetWorkflowJob().GetWorkflowName()
-		}
-		if jobStarted.Workflow != "" && expectedWorkflow != "" && jobStarted.Workflow != expectedWorkflow {
-			diffs = append(diffs, fmt.Sprintf("workflow mismatch: assigned=%q expected=%q", jobStarted.Workflow, expectedWorkflow))
-		}
-
-		if len(diffs) > 0 {
-			diffMsg := fmt.Sprintf("assigned workflow run differs from queued event: %s", strings.Join(diffs, "; "))
-			ctxlog.Error(ctx, diffMsg, "workflow_instance", wi.Name,
-				"assigned_run_id", jobStarted.RunID, "expected_run_id", expectedRunID,
-				"assigned_repo", jobStarted.Repository, "expected_repo", expectedRepo)
-			if wi.RunStdoutStderr != nil {
-				fmt.Fprintf(wi.RunStdoutStderr, "\nERROR: %s\n", diffMsg) //nolint:errcheck
-			}
-			if status != nil {
-				status.upsert(wi.Name, func(rec *WorkflowSnapshot) {
-					rec.Err = diffMsg
-					rec.Result = "Failed"
-				})
-			}
-			errs.Append(fmt.Errorf("%s", diffMsg))
-		}
-	}
+	// and Workflow Name. If they differ (e.g. a runner picked up a different queued
+	// job due to GitHub's job-dispatch race), re-attribute the snapshot to the
+	// actual job rather than failing the run.
+	wi.reattributeIfMismatched(ctx, jobStarted, status)
 
 	// b) Regardless of any error from runQueuedJob, ensure record status on GitHub is completed or canceled
 	if clients != nil {
@@ -388,4 +314,103 @@ func (m *workflowInstanceManager) deleteInstance(ctx context.Context, name strin
 		inst.Close(ctx)
 	}
 	delete(m.instances, name)
+}
+
+// reattributeIfMismatched compares jobStarted reported by the runner's start
+// hook against wi.Event. If GitHub dispatched a different queued job to the
+// runner, it logs a warning and updates the status snapshot to reflect the
+// actual run rather than failing the job.
+func (wi *WorkflowInstance) reattributeIfMismatched(ctx context.Context, jobStarted *JobStartedInfo, status *statusTracker) {
+	if jobStarted == nil {
+		return
+	}
+	var diffs []string
+
+	// 1. Run ID: $GITHUB_RUN_ID vs .workflow_job.run_id
+	expectedRunID := int64(0)
+	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
+		expectedRunID = wi.Event.GetWorkflowJob().GetRunID()
+	}
+	if jobStarted.RunID != 0 && expectedRunID != 0 && jobStarted.RunID != expectedRunID {
+		diffs = append(diffs, fmt.Sprintf("run_id mismatch: assigned=%d expected=%d", jobStarted.RunID, expectedRunID))
+	}
+
+	// 2. Run Attempt: $GITHUB_RUN_ATTEMPT vs .workflow_job.run_attempt
+	expectedRunAttempt := int64(0)
+	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
+		expectedRunAttempt = wi.Event.GetWorkflowJob().GetRunAttempt()
+	}
+	if jobStarted.RunAttempt != 0 && expectedRunAttempt != 0 && jobStarted.RunAttempt != expectedRunAttempt {
+		diffs = append(diffs, fmt.Sprintf("run_attempt mismatch: assigned=%d expected=%d", jobStarted.RunAttempt, expectedRunAttempt))
+	}
+
+	// 3. Repository Name: $GITHUB_REPOSITORY vs .repository.full_name
+	expectedRepo := ""
+	if wi.Event != nil && wi.Event.GetRepo() != nil {
+		expectedRepo = wi.Event.GetRepo().GetFullName()
+	}
+	if jobStarted.Repository != "" && expectedRepo != "" && !strings.EqualFold(jobStarted.Repository, expectedRepo) {
+		diffs = append(diffs, fmt.Sprintf("repository mismatch: assigned=%q expected=%q", jobStarted.Repository, expectedRepo))
+	}
+
+	// 4. Repository Owner: $GITHUB_REPOSITORY_OWNER vs .repository.owner.login
+	expectedOwner := ""
+	if wi.Event != nil && wi.Event.GetRepo() != nil && wi.Event.GetRepo().GetOwner() != nil {
+		expectedOwner = wi.Event.GetRepo().GetOwner().GetLogin()
+	}
+	if jobStarted.RepositoryOwner != "" && expectedOwner != "" && !strings.EqualFold(jobStarted.RepositoryOwner, expectedOwner) {
+		diffs = append(diffs, fmt.Sprintf("repository_owner mismatch: assigned=%q expected=%q", jobStarted.RepositoryOwner, expectedOwner))
+	}
+
+	// 5. Triggering Actor: $GITHUB_ACTOR vs .sender.login
+	expectedActor := ""
+	if wi.Event != nil && wi.Event.GetSender() != nil {
+		expectedActor = wi.Event.GetSender().GetLogin()
+	}
+	if jobStarted.Actor != "" && expectedActor != "" && !strings.EqualFold(jobStarted.Actor, expectedActor) {
+		diffs = append(diffs, fmt.Sprintf("actor mismatch: assigned=%q expected=%q", jobStarted.Actor, expectedActor))
+	}
+
+	// 6. Workflow Name: $GITHUB_WORKFLOW vs .workflow_job.workflow_name
+	expectedWorkflow := ""
+	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
+		expectedWorkflow = wi.Event.GetWorkflowJob().GetWorkflowName()
+	}
+	if jobStarted.Workflow != "" && expectedWorkflow != "" && jobStarted.Workflow != expectedWorkflow {
+		diffs = append(diffs, fmt.Sprintf("workflow mismatch: assigned=%q expected=%q", jobStarted.Workflow, expectedWorkflow))
+	}
+
+	if len(diffs) == 0 {
+		return
+	}
+
+	diffMsg := fmt.Sprintf("assigned workflow run differs from queued event (re-attributing): %s", strings.Join(diffs, "; "))
+	ctxlog.Warn(ctx, diffMsg, "workflow_instance", wi.Name,
+		"assigned_run_id", jobStarted.RunID, "expected_run_id", expectedRunID,
+		"assigned_repo", jobStarted.Repository, "expected_repo", expectedRepo)
+	if wi.RunStdoutStderr != nil {
+		fmt.Fprintf(wi.RunStdoutStderr, "\nWARN: %s\n", diffMsg) //nolint:errcheck
+	}
+	if status != nil {
+		status.upsert(wi.Name, func(rec *WorkflowSnapshot) {
+			repo := rec.RepoFullName
+			if jobStarted.Repository != "" && !strings.EqualFold(jobStarted.Repository, expectedRepo) {
+				rec.RepoFullName = jobStarted.Repository
+				rec.RepoURL = "https://github.com/" + jobStarted.Repository
+				repo = jobStarted.Repository
+			}
+			if jobStarted.RunID != 0 && jobStarted.RunID != expectedRunID {
+				rec.RunID = jobStarted.RunID
+				rec.JobID = 0
+				if repo != "" {
+					rec.JobURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, jobStarted.RunID)
+				} else {
+					rec.JobURL = ""
+				}
+			}
+			if jobStarted.Workflow != "" && jobStarted.Workflow != expectedWorkflow {
+				rec.WorkflowName = jobStarted.Workflow
+			}
+		})
+	}
 }

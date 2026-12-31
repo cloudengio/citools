@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -151,52 +152,33 @@ func TestJobStartedMismatchDetection(t *testing.T) {
 		Ref:             "refs/heads/feature",
 	}
 
-	var diffs []string
-	expectedRunID := wi.Event.GetWorkflowJob().GetRunID()
-	if jobStarted.RunID != 0 && expectedRunID != 0 && jobStarted.RunID != expectedRunID {
-		diffs = append(diffs, "run_id mismatch")
-	}
-	expectedRunAttempt := wi.Event.GetWorkflowJob().GetRunAttempt()
-	if jobStarted.RunAttempt != 0 && expectedRunAttempt != 0 && jobStarted.RunAttempt != expectedRunAttempt {
-		diffs = append(diffs, "run_attempt mismatch")
-	}
-	expectedRepo := wi.Event.GetRepo().GetFullName()
-	if jobStarted.Repository != "" && expectedRepo != "" && !strings.EqualFold(jobStarted.Repository, expectedRepo) {
-		diffs = append(diffs, "repository mismatch")
-	}
-	expectedOwner := wi.Event.GetRepo().GetOwner().GetLogin()
-	if jobStarted.RepositoryOwner != "" && expectedOwner != "" && !strings.EqualFold(jobStarted.RepositoryOwner, expectedOwner) {
-		diffs = append(diffs, "repository_owner mismatch")
-	}
-	expectedActor := wi.Event.GetSender().GetLogin()
-	if jobStarted.Actor != "" && expectedActor != "" && !strings.EqualFold(jobStarted.Actor, expectedActor) {
-		diffs = append(diffs, "actor mismatch")
-	}
-	expectedWorkflow := wi.Event.GetWorkflowJob().GetWorkflowName()
-	if jobStarted.Workflow != "" && expectedWorkflow != "" && jobStarted.Workflow != expectedWorkflow {
-		diffs = append(diffs, "workflow mismatch")
-	}
-
-	// 6 guaranteed fields mismatched; Job, SHA, and Ref are NOT checked.
-	if len(diffs) != 6 {
-		t.Fatalf("expected 6 mismatches, got %d: %v", len(diffs), diffs)
-	}
-
-	diffMsg := "assigned workflow run differs from queued event: " + strings.Join(diffs, "; ")
-	status.upsert(wi.Name, func(rec *WorkflowSnapshot) {
-		rec.Err = diffMsg
-		rec.Result = "Failed"
-	})
+	wi.reattributeIfMismatched(context.Background(), jobStarted, status)
 
 	rec, ok := status.get(wi.Name)
 	if !ok {
 		t.Fatal("workflow record not found")
 	}
-	if rec.Result != "Failed" {
-		t.Errorf("expected Result Failed, got %q", rec.Result)
+	if rec.Result != "" {
+		t.Errorf("expected empty Result after re-attribution, got %q", rec.Result)
 	}
-	if !strings.Contains(rec.Err, "run_id mismatch") {
-		t.Errorf("expected Err to contain run_id mismatch, got %q", rec.Err)
+	if rec.Err != "" {
+		t.Errorf("expected empty Err after re-attribution, got %q", rec.Err)
+	}
+	if rec.RunID != jobStarted.RunID {
+		t.Errorf("expected RunID %d, got %d", jobStarted.RunID, rec.RunID)
+	}
+	if rec.RepoFullName != jobStarted.Repository {
+		t.Errorf("expected RepoFullName %q, got %q", jobStarted.Repository, rec.RepoFullName)
+	}
+	if rec.WorkflowName != jobStarted.Workflow {
+		t.Errorf("expected WorkflowName %q, got %q", jobStarted.Workflow, rec.WorkflowName)
+	}
+	if rec.JobID != 0 {
+		t.Errorf("expected stale JobID to be cleared, got %d", rec.JobID)
+	}
+	wantURL := "https://github.com/otherorg/other-repo/actions/runs/2000"
+	if rec.JobURL != wantURL {
+		t.Errorf("expected JobURL %q, got %q", wantURL, rec.JobURL)
 	}
 }
 
@@ -240,6 +222,90 @@ func TestEnsureJobCompletedFoundByNameWhenJobIDZero(t *testing.T) {
 	err = rc.EnsureJobCompletedOrCanceled(ctx, "cloudengio/test-repo", 3, 0, "test-macos")
 	if err == nil {
 		t.Fatal("expected error when searching by mismatched YAML ID, got nil")
+	}
+}
+
+func TestCancelAndRerun(t *testing.T) {
+	ctx := context.Background()
+	var canceled, reran bool
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/actions/jobs/500"):
+			status := "in_progress"
+			if canceled {
+				status = "completed"
+			}
+			data, _ := json.Marshal(gogithub.WorkflowJob{
+				ID:     new(int64(500)),
+				RunID:  new(int64(1000)),
+				Name:   new("test-job"),
+				Status: new(status),
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(data)),
+				Header:     make(http.Header),
+			}, nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/actions/runs/1000/cancel"):
+			canceled = true
+			return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/actions/jobs/500/rerun"):
+			if !canceled {
+				return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader("not canceled"))}, nil
+			}
+			reran = true
+			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+		}
+	})
+
+	rc := NewRepoClients()
+	rc.AddClient("cloudengio", "test-repo", operations.WithHTTPClient(&http.Client{Transport: rt}))
+
+	status := newStatusTracker(0)
+	mgr := newWorkflowInstanceManager(nil)
+	inst := &WorkflowInstance{
+		Name: "w1",
+		Event: &gogithub.WorkflowJobEvent{
+			Repo: &gogithub.Repository{FullName: new("cloudengio/test-repo")},
+			WorkflowJob: &gogithub.WorkflowJob{
+				ID:    new(int64(500)),
+				RunID: new(int64(1000)),
+				Name:  new("test-job"),
+			},
+		},
+	}
+	mgr.instances[inst.Name] = inst
+	status.upsert(inst.Name, func(rec *WorkflowSnapshot) {
+		rec.State = WorkflowRunning
+		rec.RepoFullName = "cloudengio/test-repo"
+		rec.RunID = 1000
+		rec.JobID = 500
+	})
+
+	h := &WorkflowEventHandler{
+		clients:         rc,
+		status:          status,
+		workflowManager: mgr,
+	}
+
+	if err := h.CancelAndRerun(ctx, "missing"); !errors.Is(err, ErrWorkflowNotRunning) {
+		t.Fatalf("expected ErrWorkflowNotRunning, got %v", err)
+	}
+
+	if err := h.CancelAndRerun(ctx, inst.Name); err != nil {
+		t.Fatalf("CancelAndRerun failed: %v", err)
+	}
+	if !canceled {
+		t.Error("expected CancelWorkflowRun to be called")
+	}
+	if !reran {
+		t.Error("expected RerunWorkflowJob to be called")
+	}
+	rec, ok := status.get(inst.Name)
+	if !ok || rec.State != WorkflowCanceled {
+		t.Errorf("expected state %q, got %+v", WorkflowCanceled, rec)
 	}
 }
 
