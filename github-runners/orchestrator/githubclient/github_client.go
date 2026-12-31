@@ -7,6 +7,7 @@ package githubclient
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,6 +157,63 @@ func (rc *RepoClients) EnsureJobCompletedOrCanceled(ctx context.Context, fullNam
 		return fmt.Errorf("no client for repository: '%s'", fullName)
 	}
 	return r.EnsureJobCompletedOrCanceled(ctx, runID, jobID, jobName)
+}
+
+// WaitForRunJobsCompleted waits, for at most timeout, until every job in the
+// latest attempt of runID reports completed.
+func (rc *RepoClients) WaitForRunJobsCompleted(ctx context.Context, fullName string, runID int64, timeout time.Duration) error {
+	r, ok := rc.GetClientFullName(fullName)
+	if !ok {
+		return fmt.Errorf("no client for repository: '%s'", fullName)
+	}
+	return r.WaitForRunJobsCompleted(ctx, runID, timeout)
+}
+
+// WaitForRunJobsCompleted waits, for at most timeout, until every job in the
+// latest attempt of runID reports completed.
+func (c *Repo) WaitForRunJobsCompleted(ctx context.Context, runID int64, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
+	for {
+		pending, err := c.runJobsPending(ctx, runID)
+		if err == nil && len(pending) == 0 {
+			return nil
+		}
+		switch {
+		case err != nil && ctx.Err() != nil:
+			// Interrupted by the timeout: keep what the last complete scan found.
+		case err != nil:
+			lastErr = err
+		default:
+			lastErr = fmt.Errorf("jobs not completed: %s", strings.Join(pending, ", "))
+		}
+		select {
+		case <-ctx.Done():
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			return fmt.Errorf("timed out waiting for run %d to complete: %w", runID, lastErr)
+		case <-ticker.C:
+		}
+	}
+}
+
+// runJobsPending returns the names of the jobs in the latest attempt of runID
+// that are not yet completed.
+func (c *Repo) runJobsPending(ctx context.Context, runID int64) ([]string, error) {
+	var pending []string
+	scanner := github.NewJobsScanner(c.owner, c.repo, runID, "latest", 100, c.opts...)
+	for scanner.Scan(ctx) {
+		for _, j := range scanner.Response().Jobs {
+			if j.GetStatus() != "completed" {
+				pending = append(pending, fmt.Sprintf("%s (%s)", j.GetName(), j.GetStatus()))
+			}
+		}
+	}
+	return pending, scanner.Err()
 }
 
 func (c *Repo) EnsureJobCompletedOrCanceled(ctx context.Context, runID, jobID int64, jobName string) error {

@@ -48,9 +48,10 @@ type Backend interface {
 	// which also tears down its VM. It returns ErrWorkflowNotFound if no such
 	// running workflow exists.
 	CancelWorkflow(ctx context.Context, name string) error
-	// CancelAndRerunWorkflow cancels a workflow job on GitHub (if not already
-	// completed/canceled) and requests a rerun of that job. It returns
-	// ErrWorkflowNotFound if no such workflow exists.
+	// CancelAndRerunWorkflow cancels the GitHub run of a running workflow job
+	// and reruns that job and any jobs that depend on it; the run's other jobs
+	// stay canceled. It returns ErrWorkflowNotFound if no such running workflow
+	// exists.
 	CancelAndRerunWorkflow(ctx context.Context, name string) error
 	// WorkflowLog opens a log artifact for a workflow job. The caller closes the
 	// returned reader.

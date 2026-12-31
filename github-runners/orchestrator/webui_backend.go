@@ -340,12 +340,17 @@ func (b *webuiBackend) CancelWorkflow(ctx context.Context, name string) error {
 	return nil
 }
 
+// cancelAndRerunTimeout bounds a cancel-and-rerun request. It must exceed the
+// time that githubclient waits for GitHub to cancel the job (30s) and then to
+// complete its run (30s). The request continues if the browser disconnects.
+const cancelAndRerunTimeout = 75 * time.Second
+
 func (b *webuiBackend) CancelAndRerunWorkflow(ctx context.Context, name string) error {
 	wh := b.handler()
 	if wh == nil {
 		return fmt.Errorf("orchestrator is still initializing")
 	}
-	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelAndRerunTimeout)
 	defer cancel()
 	if err := wh.CancelAndRerun(reqCtx, name); err != nil {
 		if errors.Is(err, githubclient.ErrWorkflowNotRunning) {

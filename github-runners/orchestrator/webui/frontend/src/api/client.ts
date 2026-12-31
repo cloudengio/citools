@@ -63,8 +63,9 @@ async function postWorkflowAction(name: string, action: string): Promise<void> {
 export const cancelWorkflow = (name: string): Promise<void> =>
   postWorkflowAction(name, 'cancel')
 
-// cancelAndRerunWorkflow cancels a workflow job on GitHub (waiting until
-// GitHub marks it completed/canceled) and requests a rerun of that job.
+// cancelAndRerunWorkflow cancels the GitHub run of a running workflow job and
+// reruns that job and any jobs that depend on it; the run's other jobs stay
+// canceled.
 export const cancelAndRerunWorkflow = (name: string): Promise<void> =>
   postWorkflowAction(name, 'cancel-and-rerun')
 

@@ -32,8 +32,8 @@ CompletionOutcomes lists the outcomes configured for finished jobs.
 ErrWorkflowNotRunning = errors.New("no such running workflow")
 
 ```
-ErrWorkflowNotRunning is returned by Cancel when no live workflow with the
-given name exists (it may already have completed).
+ErrWorkflowNotRunning is returned by Cancel and CancelAndRerun when no live
+workflow with the given name exists (it may already have completed).
 
 
 
@@ -163,6 +163,13 @@ func (c *Repo) GetWorkflowJob(ctx context.Context, jobID int64) (*gogithub.Workf
 ```
 
 
+```go
+func (c *Repo) WaitForRunJobsCompleted(ctx context.Context, runID int64, timeout time.Duration) error
+```
+WaitForRunJobsCompleted waits, for at most timeout, until every job in the
+latest attempt of runID reports completed.
+
+
 
 
 ### Type RepoClients
@@ -228,6 +235,13 @@ func (rc *RepoClients) GetWorkflowJobFullName(ctx context.Context, fullName stri
 ```go
 func (rc *RepoClients) RerunWorkflowJobFullName(ctx context.Context, fullName string, jobID int64) error
 ```
+
+
+```go
+func (rc *RepoClients) WaitForRunJobsCompleted(ctx context.Context, fullName string, runID int64, timeout time.Duration) error
+```
+WaitForRunJobsCompleted waits, for at most timeout, until every job in the
+latest attempt of runID reports completed.
 
 
 
@@ -313,6 +327,16 @@ Cancel cancels a running workflow job by runner-instance name. It cancels
 the job's GitHub workflow run; the resulting "completed" webhook then tears
 the job's VM down through the normal completion path (see handleCompleted).
 It returns ErrWorkflowNotRunning if no live instance exists for name.
+
+
+```go
+func (r *WorkflowEventHandler) CancelAndRerun(ctx context.Context, name string) error
+```
+CancelAndRerun cancels the GitHub workflow run of a running job, waits for
+all of that run's jobs to complete, since GitHub will not rerun a job of a
+run that is in progress, and then reruns the job and any jobs that depend on
+it. Other jobs of the run stay canceled. It returns ErrWorkflowNotRunning if
+no live instance exists for name.
 
 
 ```go

@@ -149,7 +149,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a workflow job on GitHub and request a rerun of that job */
+        /** Cancel the GitHub run of a running workflow job and rerun only that job (and jobs that depend on it); the run's other jobs stay canceled */
         post: operations["cancelAndRerunWorkflow"];
         delete?: never;
         options?: never;
@@ -722,7 +722,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No such workflow. */
+            /** @description No such running workflow. */
             404: {
                 headers: {
                     [name: string]: unknown;

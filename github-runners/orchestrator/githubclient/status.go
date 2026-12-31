@@ -6,7 +6,6 @@ package githubclient
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -164,8 +163,8 @@ func snapshotFromInstance(wi *WorkflowInstance) func(*WorkflowSnapshot) {
 		rec.RepoURL = wi.RepoURL
 		rec.JobLogPath = wi.LogName
 		rec.DiagLogPath = wi.DiagName
-		if wi.JobStarted != nil {
-			rec.JobStarted = wi.JobStarted
+		if js := wi.jobStartedInfo(); js != nil {
+			rec.JobStarted = js
 		}
 		if ev := wi.Event; ev != nil {
 			rec.RepoFullName = ev.GetRepo().GetFullName()
@@ -178,8 +177,8 @@ func snapshotFromInstance(wi *WorkflowInstance) func(*WorkflowSnapshot) {
 				rec.JobID = job.GetID()
 				rec.RunID = job.GetRunID()
 				rec.JobURL = job.GetHTMLURL()
-				if rec.JobURL == "" && rec.RepoFullName != "" && rec.RunID != 0 && rec.JobID != 0 {
-					rec.JobURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", rec.RepoFullName, rec.RunID, rec.JobID)
+				if rec.JobURL == "" {
+					rec.JobURL = jobURL(rec.RepoFullName, rec.RunID, rec.JobID)
 				}
 				if len(job.Labels) > 0 {
 					rec.Labels = append([]string(nil), job.Labels...)

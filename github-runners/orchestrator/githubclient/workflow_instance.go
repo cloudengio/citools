@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,75 @@ type WorkflowInstance struct {
 	vmMu                        sync.Mutex
 	logsExtracted               bool
 	vmStopped                   bool
+
+	// jobMu guards JobStarted against readers on other goroutines, such as web
+	// UI requests, and assigned.
+	jobMu    sync.Mutex
+	assigned *githubJob
+}
+
+// githubJob identifies a workflow job on GitHub.
+type githubJob struct {
+	Repo  string
+	RunID int64
+	JobID int64
+	Name  string
+}
+
+func jobFromEvent(event *gogithub.WorkflowJobEvent) githubJob {
+	return githubJob{
+		Repo:  event.GetRepo().GetFullName(),
+		RunID: event.GetWorkflowJob().GetRunID(),
+		JobID: event.GetWorkflowJob().GetID(),
+		Name:  event.GetWorkflowJob().GetName(),
+	}
+}
+
+// setAssignedJob records the job that GitHub reports, via its in_progress
+// webhook, as running on this instance's runner.
+func (wi *WorkflowInstance) setAssignedJob(job githubJob) {
+	wi.jobMu.Lock()
+	defer wi.jobMu.Unlock()
+	wi.assigned = &job
+}
+
+// assignedJob returns the job recorded by setAssignedJob, if any.
+func (wi *WorkflowInstance) assignedJob() (githubJob, bool) {
+	wi.jobMu.Lock()
+	defer wi.jobMu.Unlock()
+	if wi.assigned == nil {
+		return githubJob{}, false
+	}
+	return *wi.assigned, true
+}
+
+func (wi *WorkflowInstance) setJobStarted(js *JobStartedInfo) {
+	wi.jobMu.Lock()
+	defer wi.jobMu.Unlock()
+	wi.JobStarted = js
+}
+
+// jobStartedInfo returns JobStarted; use it from goroutines other than the
+// one running the job.
+func (wi *WorkflowInstance) jobStartedInfo() *JobStartedInfo {
+	wi.jobMu.Lock()
+	defer wi.jobMu.Unlock()
+	return wi.JobStarted
+}
+
+// githubJob returns the job that this instance's runner is running: the one
+// reported by the in_progress webhook if it has arrived, else the one it was
+// queued for. It fails if the runner is known to have run a different job
+// than it was queued for, but which one is not known.
+func (wi *WorkflowInstance) githubJob() (githubJob, error) {
+	if job, ok := wi.assignedJob(); ok {
+		return job, nil
+	}
+	job := jobFromEvent(wi.Event)
+	if js := wi.jobStartedInfo(); js != nil && js.RunID != 0 && js.RunID != job.RunID {
+		return job, fmt.Errorf("workflow %q ran a job in run %d rather than the one it was queued for in run %d, and which job is not known: use GitHub to cancel or rerun it", wi.Name, js.RunID, job.RunID)
+	}
+	return job, nil
 }
 
 var runnerNameId atomic.Int64
@@ -165,7 +235,7 @@ func (wi *WorkflowInstance) ExtractLogs(ctx context.Context) error {
 			"workflow", jobStarted.Workflow,
 			"repo", jobStarted.Repository,
 		)
-		wi.JobStarted = jobStarted
+		wi.setJobStarted(jobStarted)
 		wi.JobStartedRaw = rawData
 	}
 
@@ -324,60 +394,34 @@ func (wi *WorkflowInstance) reattributeIfMismatched(ctx context.Context, jobStar
 	if jobStarted == nil {
 		return
 	}
+	ev := wi.Event
+	expectedRunID := ev.GetWorkflowJob().GetRunID()
+	expectedRepo := ev.GetRepo().GetFullName()
+	expectedWorkflow := ev.GetWorkflowJob().GetWorkflowName()
+	// Each check compares a $GITHUB_* value reported by the runner with the
+	// corresponding field of the queued event; empty or zero values are not
+	// compared.
+	checks := []struct {
+		name               string
+		assigned, expected string
+		fold               bool
+	}{
+		{"run_id", fmtID(jobStarted.RunID), fmtID(expectedRunID), false},
+		{"run_attempt", fmtID(jobStarted.RunAttempt), fmtID(ev.GetWorkflowJob().GetRunAttempt()), false},
+		{"repository", jobStarted.Repository, expectedRepo, true},
+		{"repository_owner", jobStarted.RepositoryOwner, ev.GetRepo().GetOwner().GetLogin(), true},
+		{"actor", jobStarted.Actor, ev.GetSender().GetLogin(), true},
+		{"workflow", jobStarted.Workflow, expectedWorkflow, false},
+	}
 	var diffs []string
-
-	// 1. Run ID: $GITHUB_RUN_ID vs .workflow_job.run_id
-	expectedRunID := int64(0)
-	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-		expectedRunID = wi.Event.GetWorkflowJob().GetRunID()
-	}
-	if jobStarted.RunID != 0 && expectedRunID != 0 && jobStarted.RunID != expectedRunID {
-		diffs = append(diffs, fmt.Sprintf("run_id mismatch: assigned=%d expected=%d", jobStarted.RunID, expectedRunID))
-	}
-
-	// 2. Run Attempt: $GITHUB_RUN_ATTEMPT vs .workflow_job.run_attempt
-	expectedRunAttempt := int64(0)
-	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-		expectedRunAttempt = wi.Event.GetWorkflowJob().GetRunAttempt()
-	}
-	if jobStarted.RunAttempt != 0 && expectedRunAttempt != 0 && jobStarted.RunAttempt != expectedRunAttempt {
-		diffs = append(diffs, fmt.Sprintf("run_attempt mismatch: assigned=%d expected=%d", jobStarted.RunAttempt, expectedRunAttempt))
-	}
-
-	// 3. Repository Name: $GITHUB_REPOSITORY vs .repository.full_name
-	expectedRepo := ""
-	if wi.Event != nil && wi.Event.GetRepo() != nil {
-		expectedRepo = wi.Event.GetRepo().GetFullName()
-	}
-	if jobStarted.Repository != "" && expectedRepo != "" && !strings.EqualFold(jobStarted.Repository, expectedRepo) {
-		diffs = append(diffs, fmt.Sprintf("repository mismatch: assigned=%q expected=%q", jobStarted.Repository, expectedRepo))
-	}
-
-	// 4. Repository Owner: $GITHUB_REPOSITORY_OWNER vs .repository.owner.login
-	expectedOwner := ""
-	if wi.Event != nil && wi.Event.GetRepo() != nil && wi.Event.GetRepo().GetOwner() != nil {
-		expectedOwner = wi.Event.GetRepo().GetOwner().GetLogin()
-	}
-	if jobStarted.RepositoryOwner != "" && expectedOwner != "" && !strings.EqualFold(jobStarted.RepositoryOwner, expectedOwner) {
-		diffs = append(diffs, fmt.Sprintf("repository_owner mismatch: assigned=%q expected=%q", jobStarted.RepositoryOwner, expectedOwner))
-	}
-
-	// 5. Triggering Actor: $GITHUB_ACTOR vs .sender.login
-	expectedActor := ""
-	if wi.Event != nil && wi.Event.GetSender() != nil {
-		expectedActor = wi.Event.GetSender().GetLogin()
-	}
-	if jobStarted.Actor != "" && expectedActor != "" && !strings.EqualFold(jobStarted.Actor, expectedActor) {
-		diffs = append(diffs, fmt.Sprintf("actor mismatch: assigned=%q expected=%q", jobStarted.Actor, expectedActor))
-	}
-
-	// 6. Workflow Name: $GITHUB_WORKFLOW vs .workflow_job.workflow_name
-	expectedWorkflow := ""
-	if wi.Event != nil && wi.Event.GetWorkflowJob() != nil {
-		expectedWorkflow = wi.Event.GetWorkflowJob().GetWorkflowName()
-	}
-	if jobStarted.Workflow != "" && expectedWorkflow != "" && jobStarted.Workflow != expectedWorkflow {
-		diffs = append(diffs, fmt.Sprintf("workflow mismatch: assigned=%q expected=%q", jobStarted.Workflow, expectedWorkflow))
+	for _, c := range checks {
+		if c.assigned == "" || c.expected == "" {
+			continue
+		}
+		if c.assigned == c.expected || (c.fold && strings.EqualFold(c.assigned, c.expected)) {
+			continue
+		}
+		diffs = append(diffs, fmt.Sprintf("%s mismatch: assigned=%q expected=%q", c.name, c.assigned, c.expected))
 	}
 
 	if len(diffs) == 0 {
@@ -400,12 +444,13 @@ func (wi *WorkflowInstance) reattributeIfMismatched(ctx context.Context, jobStar
 				repo = jobStarted.Repository
 			}
 			if jobStarted.RunID != 0 && jobStarted.RunID != expectedRunID {
+				// The job is known only if the in_progress webhook for this
+				// runner reported one in the same run.
 				rec.RunID = jobStarted.RunID
-				rec.JobID = 0
-				if repo != "" {
-					rec.JobURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, jobStarted.RunID)
-				} else {
-					rec.JobURL = ""
+				rec.JobID, rec.JobURL = 0, ""
+				if job, ok := wi.assignedJob(); ok && job.RunID == jobStarted.RunID {
+					rec.JobID = job.JobID
+					rec.JobURL = jobURL(repo, job.RunID, job.JobID)
 				}
 			}
 			if jobStarted.Workflow != "" && jobStarted.Workflow != expectedWorkflow {
@@ -413,4 +458,20 @@ func (wi *WorkflowInstance) reattributeIfMismatched(ctx context.Context, jobStar
 			}
 		})
 	}
+}
+
+// jobURL returns the GitHub web URL for a job, or "" if any part is unknown.
+func jobURL(repo string, runID, jobID int64) string {
+	if repo == "" || runID == 0 || jobID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, runID, jobID)
+}
+
+// fmtID formats a GitHub ID for comparison, with zero, meaning unknown, as "".
+func fmtID(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
 }

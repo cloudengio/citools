@@ -15,7 +15,7 @@ function CancelButton({ wf }: { wf: WorkflowStatus }) {
   const runAction = async (action: 'cancel' | 'rerun') => {
     const prompt = action === 'cancel'
       ? `Cancel workflow "${wf.name}"? This cancels the GitHub run and deletes its VM.`
-      : `Cancel and rerun workflow "${wf.name}"? This cancels the GitHub run, deletes its VM, and restarts the job on GitHub.`
+      : `Cancel and rerun workflow "${wf.name}"? This cancels the whole GitHub run, deletes its VM, and reruns only this job (and jobs that depend on it); the run's other jobs stay canceled.`
     if (!window.confirm(prompt)) {
       return
     }

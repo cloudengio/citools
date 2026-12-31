@@ -171,7 +171,7 @@ paths:
   /workflows/{name}/cancel-and-rerun:
     post:
       operationId: cancelAndRerunWorkflow
-      summary: Cancel a workflow job on GitHub and request a rerun of that job
+      summary: Cancel the GitHub run of a running workflow job and rerun only that job (and jobs that depend on it); the run's other jobs stay canceled
       tags: [workflows]
       parameters:
         - name: name
@@ -183,7 +183,7 @@ paths:
         "202":
           description: Cancellation and rerun were requested.
         "404":
-          description: No such workflow.
+          description: No such running workflow.
           content:
             application/json:
               schema:

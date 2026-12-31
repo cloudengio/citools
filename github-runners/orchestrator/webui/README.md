@@ -130,6 +130,11 @@ type Backend interface {
 	// which also tears down its VM. It returns ErrWorkflowNotFound if no such
 	// running workflow exists.
 	CancelWorkflow(ctx context.Context, name string) error
+	// CancelAndRerunWorkflow cancels the GitHub run of a running workflow job
+	// and reruns that job and any jobs that depend on it; the run's other jobs
+	// stay canceled. It returns ErrWorkflowNotFound if no such running workflow
+	// exists.
+	CancelAndRerunWorkflow(ctx context.Context, name string) error
 	// WorkflowLog opens a log artifact for a workflow job. The caller closes the
 	// returned reader.
 	WorkflowLog(ctx context.Context, name, artifact string) (io.ReadCloser, LogArtifact, error)
@@ -204,6 +209,65 @@ reached over a forwarded port, so the host is not otherwise apparent from
 the browser.
 
 
+
+
+### Type CancelAndRerunWorkflow202Response
+```go
+type CancelAndRerunWorkflow202Response struct {
+}
+```
+
+### Methods
+
+```go
+func (response CancelAndRerunWorkflow202Response) VisitCancelAndRerunWorkflowResponse(w http.ResponseWriter) error
+```
+
+
+
+
+### Type CancelAndRerunWorkflow404JSONResponse
+```go
+type CancelAndRerunWorkflow404JSONResponse Error
+```
+
+### Methods
+
+```go
+func (response CancelAndRerunWorkflow404JSONResponse) VisitCancelAndRerunWorkflowResponse(w http.ResponseWriter) error
+```
+
+
+
+
+### Type CancelAndRerunWorkflow500JSONResponse
+```go
+type CancelAndRerunWorkflow500JSONResponse Error
+```
+
+### Methods
+
+```go
+func (response CancelAndRerunWorkflow500JSONResponse) VisitCancelAndRerunWorkflowResponse(w http.ResponseWriter) error
+```
+
+
+
+
+### Type CancelAndRerunWorkflowRequestObject
+```go
+type CancelAndRerunWorkflowRequestObject struct {
+	Name string `json:"name"`
+}
+```
+
+
+### Type CancelAndRerunWorkflowResponseObject
+```go
+type CancelAndRerunWorkflowResponseObject interface {
+	VisitCancelAndRerunWorkflowResponse(w http.ResponseWriter) error
+}
+```
 
 
 ### Type CancelWorkflow202Response
@@ -1021,6 +1085,11 @@ APIHandler returns an http.Handler that serves the JSON API under BasePath.
 
 
 ```go
+func (s *Server) CancelAndRerunWorkflow(ctx context.Context, request CancelAndRerunWorkflowRequestObject) (CancelAndRerunWorkflowResponseObject, error)
+```
+
+
+```go
 func (s *Server) CancelWorkflow(ctx context.Context, request CancelWorkflowRequestObject) (CancelWorkflowResponseObject, error)
 ```
 
@@ -1140,6 +1209,9 @@ type ServerInterface interface {
 	// CancelWorkflow Cancel a running workflow job (cancels the GitHub run, which tears down its VM)
 	// (POST /workflows/{name}/cancel)
 	CancelWorkflow(w http.ResponseWriter, r *http.Request, name string)
+	// CancelAndRerunWorkflow Cancel the GitHub run of a running workflow job and rerun only that job (and jobs that depend on it); the run's other jobs stay canceled
+	// (POST /workflows/{name}/cancel-and-rerun)
+	CancelAndRerunWorkflow(w http.ResponseWriter, r *http.Request, name string)
 	// ListWorkflowLogs List downloadable log artifacts for a workflow job
 	// (GET /workflows/{name}/logs)
 	ListWorkflowLogs(w http.ResponseWriter, r *http.Request, name string)
@@ -1175,6 +1247,12 @@ type ServerInterfaceWrapper struct {
 ServerInterfaceWrapper converts contexts to parameters.
 
 ### Methods
+
+```go
+func (siw *ServerInterfaceWrapper) CancelAndRerunWorkflow(w http.ResponseWriter, r *http.Request)
+```
+CancelAndRerunWorkflow operation middleware
+
 
 ```go
 func (siw *ServerInterfaceWrapper) CancelWorkflow(w http.ResponseWriter, r *http.Request)
@@ -1398,6 +1476,9 @@ type StrictServerInterface interface {
 	// CancelWorkflow Cancel a running workflow job (cancels the GitHub run, which tears down its VM)
 	// (POST /workflows/{name}/cancel)
 	CancelWorkflow(ctx context.Context, request CancelWorkflowRequestObject) (CancelWorkflowResponseObject, error)
+	// CancelAndRerunWorkflow Cancel the GitHub run of a running workflow job and rerun only that job (and jobs that depend on it); the run's other jobs stay canceled
+	// (POST /workflows/{name}/cancel-and-rerun)
+	CancelAndRerunWorkflow(ctx context.Context, request CancelAndRerunWorkflowRequestObject) (CancelAndRerunWorkflowResponseObject, error)
 	// ListWorkflowLogs List downloadable log artifacts for a workflow job
 	// (GET /workflows/{name}/logs)
 	ListWorkflowLogs(ctx context.Context, request ListWorkflowLogsRequestObject) (ListWorkflowLogsResponseObject, error)
