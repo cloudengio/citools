@@ -48,6 +48,10 @@ type Backend interface {
 	// which also tears down its VM. It returns ErrWorkflowNotFound if no such
 	// running workflow exists.
 	CancelWorkflow(ctx context.Context, name string) error
+	// CancelAndRerunWorkflow cancels a workflow job on GitHub (if not already
+	// completed/canceled) and requests a rerun of that job. It returns
+	// ErrWorkflowNotFound if no such workflow exists.
+	CancelAndRerunWorkflow(ctx context.Context, name string) error
 	// WorkflowLog opens a log artifact for a workflow job. The caller closes the
 	// returned reader.
 	WorkflowLog(ctx context.Context, name, artifact string) (io.ReadCloser, LogArtifact, error)
@@ -181,6 +185,17 @@ func (s *Server) CancelWorkflow(ctx context.Context, request CancelWorkflowReque
 		return CancelWorkflow404JSONResponse{Error: "no such running workflow: " + request.Name}, nil
 	default:
 		return CancelWorkflow500JSONResponse{Error: err.Error()}, nil
+	}
+}
+
+func (s *Server) CancelAndRerunWorkflow(ctx context.Context, request CancelAndRerunWorkflowRequestObject) (CancelAndRerunWorkflowResponseObject, error) {
+	switch err := s.backend.CancelAndRerunWorkflow(ctx, request.Name); {
+	case err == nil:
+		return CancelAndRerunWorkflow202Response{}, nil
+	case errors.Is(err, ErrWorkflowNotFound):
+		return CancelAndRerunWorkflow404JSONResponse{Error: "no such workflow: " + request.Name}, nil
+	default:
+		return CancelAndRerunWorkflow500JSONResponse{Error: err.Error()}, nil
 	}
 }
 

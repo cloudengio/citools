@@ -181,6 +181,62 @@ func (r *WorkflowEventHandler) Cancel(ctx context.Context, name string) error {
 	return nil
 }
 
+// CancelAndRerun cancels the workflow run on GitHub (waiting until GitHub
+// reports the job as completed/canceled) and then requests a rerun of that job
+// using the orchestrator's existing GitHub API client. It returns
+// ErrWorkflowNotRunning if no live instance or recorded snapshot exists for name.
+func (r *WorkflowEventHandler) CancelAndRerun(ctx context.Context, name string) error {
+	var fullName, jobName string
+	var runID, jobID int64
+	isLive := false
+
+	if inst, ok := r.workflowManager.getInstance(name); ok {
+		isLive = true
+		fullName = inst.Event.GetRepo().GetFullName()
+		runID = inst.Event.GetWorkflowJob().GetRunID()
+		jobID = inst.Event.GetWorkflowJob().GetID()
+		jobName = inst.Event.GetWorkflowJob().GetName()
+		if inst.JobStarted != nil {
+			if inst.JobStarted.Repository != "" {
+				fullName = inst.JobStarted.Repository
+			}
+			if inst.JobStarted.RunID != 0 {
+				runID = inst.JobStarted.RunID
+			}
+		}
+	} else if snap, ok := r.status.get(name); ok {
+		fullName = snap.RepoFullName
+		runID = snap.RunID
+		jobID = snap.JobID
+		jobName = snap.JobName
+	} else {
+		return ErrWorkflowNotRunning
+	}
+
+	if fullName == "" || jobID == 0 {
+		return fmt.Errorf("workflow %q has no rerunnable GitHub job (repo=%q, run_id=%d, job_id=%d)", name, fullName, runID, jobID)
+	}
+
+	if isLive {
+		r.status.upsert(name, func(rec *WorkflowSnapshot) {
+			rec.State = WorkflowCanceled
+			if rec.Err == "" {
+				rec.Err = "cancellation and rerun requested"
+			}
+		})
+	}
+
+	if err := r.clients.EnsureJobCompletedOrCanceled(ctx, fullName, runID, jobID, jobName); err != nil {
+		return fmt.Errorf("failed to cancel GitHub job %d (run %d) for %s: %w", jobID, runID, fullName, err)
+	}
+	if err := r.clients.RerunWorkflowJobFullName(ctx, fullName, jobID); err != nil {
+		return fmt.Errorf("failed to rerun GitHub job %d for %s: %w", jobID, fullName, err)
+	}
+
+	ctxlog.Info(ctx, "workflow cancel and rerun requested", "name", name, "repo", fullName, "run_id", runID, "job_id", jobID)
+	return nil
+}
+
 // PoolStatus returns a snapshot of every configured VM pool and its VMs.
 func (r *WorkflowEventHandler) PoolStatus(ctx context.Context) ([]vmsclient.PoolSnapshot, error) {
 	return r.vmPools.Status(ctx)

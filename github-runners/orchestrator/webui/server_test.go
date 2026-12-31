@@ -91,6 +91,13 @@ func (fakeBackend) CancelWorkflow(_ context.Context, name string) error {
 	return nil
 }
 
+func (fakeBackend) CancelAndRerunWorkflow(_ context.Context, name string) error {
+	if name != "w1" {
+		return ErrWorkflowNotFound
+	}
+	return nil
+}
+
 func (fakeBackend) WorkflowLog(_ context.Context, _, artifact string) (io.ReadCloser, LogArtifact, error) {
 	return io.NopCloser(strings.NewReader("hello log")), LogArtifact{Id: artifact, Filename: "job.txt"}, nil
 }
@@ -198,6 +205,12 @@ func TestCancelWorkflow(t *testing.T) {
 	}
 	if code := post(BasePath + "/workflows/nope/cancel"); code != http.StatusNotFound {
 		t.Errorf("cancel nope: status %d, want 404", code)
+	}
+	if code := post(BasePath + "/workflows/w1/cancel-and-rerun"); code != http.StatusAccepted {
+		t.Errorf("cancel-and-rerun w1: status %d, want 202", code)
+	}
+	if code := post(BasePath + "/workflows/nope/cancel-and-rerun"); code != http.StatusNotFound {
+		t.Errorf("cancel-and-rerun nope: status %d, want 404", code)
 	}
 }
 

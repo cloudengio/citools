@@ -41,11 +41,9 @@ export const logURL = (workflow: string, artifactId: string, view?: boolean, job
   return qs ? `${u}?${qs}` : u
 }
 
-// cancelWorkflow requests cancellation of a running workflow job, which cancels
-// its GitHub run and tears down its VM. Rejects with the server's error message.
-export async function cancelWorkflow(name: string): Promise<void> {
+async function postWorkflowAction(name: string, action: string): Promise<void> {
   const resp = await fetch(
-    `${BASE}/workflows/${encodeURIComponent(name)}/cancel`,
+    `${BASE}/workflows/${encodeURIComponent(name)}/${action}`,
     { method: 'POST' },
   )
   if (!resp.ok) {
@@ -59,6 +57,16 @@ export async function cancelWorkflow(name: string): Promise<void> {
     throw new Error(msg)
   }
 }
+
+// cancelWorkflow requests cancellation of a running workflow job, which cancels
+// its GitHub run and tears down its VM. Rejects with the server's error message.
+export const cancelWorkflow = (name: string): Promise<void> =>
+  postWorkflowAction(name, 'cancel')
+
+// cancelAndRerunWorkflow cancels a workflow job on GitHub (waiting until
+// GitHub marks it completed/canceled) and requests a rerun of that job.
+export const cancelAndRerunWorkflow = (name: string): Promise<void> =>
+  postWorkflowAction(name, 'cancel-and-rerun')
 
 // CANCELLABLE_STATES are the workflow states for which cancellation is offered.
 export const CANCELLABLE_STATES: WorkflowState[] = ['queued', 'acquiring', 'running']
